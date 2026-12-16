@@ -1,11 +1,11 @@
 // Command export-dashboard fits the rain+season model for a set of sites and
-// writes their coefficients, locations, and recent resolved samples to data.js as
-// `window.FORECAST_DATA` (loaded by index.html at the repo root, for GitHub
-// Pages). The static dashboard then computes P(exceedance) client-side from these
+// writes their coefficients, locations, and recent resolved samples as
+// `window.FORECAST_DATA` to the data file behind the blog post that presents them
+// (umbralcalc.github.io). The post computes P(exceedance) client-side from these
 // coefficients — the idea of shipping the fitted model to the reader so the
 // rainfall→exceedance explorer runs live.
 //
-//	export-dashboard -all -out data.js
+//	export-dashboard -all -out ../umbralcalc.github.io/data/bathing-water-forecaster.js
 package main
 
 import (
@@ -70,7 +70,7 @@ func main() {
 	maxAge := flag.Duration("max-age", 7*24*time.Hour, "refetch a cached site once it is older than this (0 = never)")
 	refresh := flag.Bool("refresh", false, "ignore the cache and refetch every site")
 	minKeep := flag.Float64("min-keep", 0.9, "refuse to overwrite -out if the run exports less than this fraction of the sites already in it (0 disables)")
-	out := flag.String("out", "data.js", "output file")
+	out := flag.String("out", "../umbralcalc.github.io/data/bathing-water-forecaster.js", "output file")
 	flag.Parse()
 	if *pointsCSV != "" {
 		*all = false
@@ -141,7 +141,7 @@ func main() {
 	if failed > 0 {
 		log.Printf("%d of %d site(s) could not be fetched", failed, len(targets))
 	}
-	// A throttled or half-offline run still produces a valid-looking data.js, just
+	// A throttled or half-offline run still produces a valid-looking file, just
 	// a much emptier one — and the dashboard then silently ships a map missing
 	// most of its locations. Compare against what is already published and stop
 	// rather than overwrite a fuller export with a worse one.
@@ -236,7 +236,7 @@ func exportSite(site forecast.Site, window int, threshold float64, recent int) (
 	}, true
 }
 
-// publishedSiteCount reads the site count out of an existing data.js, which is
+// publishedSiteCount reads the site count out of an existing export, which is
 // a `window.FORECAST_DATA = {...};` assignment rather than bare JSON.
 func publishedSiteCount(path string) (int, bool) {
 	b, err := os.ReadFile(path)

@@ -66,21 +66,27 @@ from partly-censored data.
 
 ## Dashboard
 
-`index.html` at the repo root is a self-contained interactive page (styled for the
-blog, served as-is by GitHub Pages): an SVG map of every designated site over a
-grey Great Britain, coloured by `P(exceed)`, plus a rainfall→exceedance explorer
-that decomposes a chosen site's forecast into baseline + rain + season pushes — all
-computed client-side from the fitted coefficients shipped in `data.js`.
+The interactive map and the per-site explorer are part of the blog post
+[What is the probability of bathing water pollution across England?](https://umbralcalc.github.io/posts/what_is_the_probability_of_bathing_water_pollution_across_england.html).
+The post computes everything client-side from the fitted coefficients this
+repository exports, so a refit only has to replace one file in the blog's
+repository, `data/bathing-water-forecaster.js`.
 
-Regenerate it with the latest data and fitted predictions in one command (cached
-per site under `data/raw/`, so re-runs are fast and offline — only sites whose
-cache is stale, or genuinely-new weekly samples, hit the network):
+Refit and write that file in one command (cached per site under `data/raw/`, so
+re-runs are fast — only sites whose cache is stale hit the network):
 
 ```bash
-make site          # regenerates data.js (~24s warm cache); then open index.html
+make data                                    # blog checked out alongside this repo
+make data BLOG=path/to/umbralcalc.github.io  # or somewhere else
 ```
 
-`make site-refresh` forces a full refetch; `make help` lists every target.
+Then review the change in the blog's repository and publish it from there. The
+export refuses to replace the file if it has lost more than 10% of its sites, as
+happens when a run is throttled. `make data-refresh` forces a full refetch;
+`make help` lists every target.
+
+The post states the 2-day rainfall window and the form of the model itself, so
+edit it as well if either of those changes.
 
 ## Using it
 
@@ -120,8 +126,6 @@ internal/
   compose/           stochadex partition composition (incl. the OU anomaly)
   anomaly/           particle filter for the shared regional factor
   siteload/          site assembly + on-disk cache
-index.html           static interactive dashboard (GitHub Pages entry point)
-data.js              generated site coefficients the dashboard loads
 data/
   raw/               cached pulls (gitignored)
   predictions/       committed forecasts (the proof-of-commit ledger)
