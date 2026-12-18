@@ -61,6 +61,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("readings: %v", err)
 	}
+	readings = hydro.ExcludeKnownFaults(g.Station.Label, readings)
 
 	// Assemble censored observations with antecedent rainfall as the covariate.
 	var obs []exceedance.CovObservation

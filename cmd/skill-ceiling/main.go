@@ -132,8 +132,8 @@ func splitSamples(site forecast.Site, threshold, testFrac float64) (train, test 
 		if !ok {
 			continue
 		}
-		near, cN := catchment.RainfallBetween(site.Rain, s.Time, 1, 0) // 2-day antecedent
-		far, cF := catchment.RainfallBetween(site.Rain, s.Time, 6, 2)  // prior-week lag
+		near, cN := catchment.RainfallBetween(site.Rain, s.Time, 2, 1) // 2-day antecedent
+		far, cF := catchment.RainfallBetween(site.Rain, s.Time, 7, 3)  // prior-week lag
 		if cN != 2 || cF != 5 {
 			continue
 		}

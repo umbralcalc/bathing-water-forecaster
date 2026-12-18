@@ -62,7 +62,7 @@ func Load(ctx context.Context, bw *bwq.Client, hy *hydro.Client, point string, l
 		Long:       long,
 		Gauge:      g.Station.Label,
 		Samples:    samples,
-		Rain:       readings,
+		Rain:       hydro.ExcludeKnownFaults(g.Station.Label, readings),
 		WindowDays: window,
 	}, nil
 }

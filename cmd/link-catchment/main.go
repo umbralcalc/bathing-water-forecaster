@@ -23,7 +23,7 @@ import (
 func main() {
 	point := flag.String("point", "03600", "sampling point notation")
 	dist := flag.Float64("dist", 15, "search radius for rain gauges (km)")
-	window := flag.Int("window", 2, "antecedent rainfall window (days, inclusive of sample day)")
+	window := flag.Int("window", 2, "antecedent rainfall window (complete rain days before the sample)")
 	cut := flag.Float64("cut", 500, "E. coli count treated as 'elevated' for the wet/dry split")
 	flag.Parse()
 
@@ -77,6 +77,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("readings: %v", err)
 	}
+	readings = hydro.ExcludeKnownFaults(g.Station.Label, readings)
 
 	// 5. Pair each sample with antecedent rainfall and assess the association.
 	type pair struct {

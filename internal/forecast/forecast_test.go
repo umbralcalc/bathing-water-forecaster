@@ -140,11 +140,11 @@ func TestTrainingSetRespectsCutoffAndCoverage(t *testing.T) {
 		WindowDays: 1,
 		Samples: []bwq.Sample{
 			{Time: at("2025-06-20").Add(10 * time.Hour), EColi: count(100, bwq.Actual)},  // in: before cutoff, has rain
-			{Time: at("2025-06-27").Add(10 * time.Hour), EColi: count(40, bwq.LessThan)}, // out: no rain reading that day
+			{Time: at("2025-06-27").Add(10 * time.Hour), EColi: count(40, bwq.LessThan)}, // out: no rain reading the day before
 			{Time: at("2025-07-05").Add(10 * time.Hour), EColi: count(200, bwq.Actual)},  // out: after cutoff
 		},
 		Rain: []hydro.Reading{
-			{Date: at("2025-06-20"), Value: 3.0, Valid: true},
+			{Date: at("2025-06-19"), Value: 3.0, Valid: true},
 		},
 	}
 	obs := site.TrainingSet(at("2025-07-01"))

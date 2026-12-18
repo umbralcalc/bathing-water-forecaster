@@ -37,19 +37,37 @@ func TestAntecedentRainfall(t *testing.T) {
 		{Date: day("2026-06-02"), Value: 24.2, Valid: true},
 		{Date: day("2026-06-03"), Value: 3.4, Valid: true},
 	}
-	sample := day("2026-06-02").Add(10 * time.Hour) // sampled mid-day
+	sample := day("2026-06-02").Add(12 * time.Hour) // sampled mid-day
 
-	// 1-day window = the sample day itself.
-	if total, cov := AntecedentRainfall(readings, sample, 1); total != 24.2 || cov != 1 {
-		t.Errorf("1-day = %.1f (cov %d), want 24.2 (1)", total, cov)
+	// 1-day window = the rain day that ended that morning, dated the day before.
+	if total, cov := AntecedentRainfall(readings, sample, 1); total != 6.1 || cov != 1 {
+		t.Errorf("1-day = %.1f (cov %d), want 6.1 (1)", total, cov)
 	}
-	// 2-day window = sample day + the day before; must not include the day after.
-	if total, cov := AntecedentRainfall(readings, sample, 2); math.Abs(total-30.3) > 1e-9 || cov != 2 {
-		t.Errorf("2-day = %.1f (cov %d), want 30.3 (2)", total, cov)
+	// 2-day window adds the day before that; must not include the sample day's
+	// own total (24.2), most of which falls after the sample.
+	if total, cov := AntecedentRainfall(readings, sample, 2); math.Abs(total-6.3) > 1e-9 || cov != 2 {
+		t.Errorf("2-day = %.1f (cov %d), want 6.3 (2)", total, cov)
 	}
-	// 4-day window reaches back to 2026-05-30.
-	if total, cov := AntecedentRainfall(readings, sample, 4); math.Abs(total-31.1) > 1e-9 || cov != 4 {
-		t.Errorf("4-day = %.1f (cov %d), want 31.1 (4)", total, cov)
+	// 3-day window reaches back to 2026-05-30.
+	if total, cov := AntecedentRainfall(readings, sample, 3); math.Abs(total-6.9) > 1e-9 || cov != 3 {
+		t.Errorf("3-day = %.1f (cov %d), want 6.9 (3)", total, cov)
+	}
+}
+
+func TestAntecedentRainfallRespectsRainDayBoundary(t *testing.T) {
+	readings := []hydro.Reading{
+		{Date: day("2026-05-31"), Value: 1, Valid: true},
+		{Date: day("2026-06-01"), Value: 10, Valid: true},
+		{Date: day("2026-06-02"), Value: 100, Valid: true},
+	}
+	// The total dated 1 June closes at 10:00 BST on 2 June.
+	before := day("2026-06-02").Add(9*time.Hour + 59*time.Minute)
+	if total, _ := AntecedentRainfall(readings, before, 1); total != 1 {
+		t.Errorf("before the rain day closes = %.0f, want 1", total)
+	}
+	after := day("2026-06-02").Add(10 * time.Hour)
+	if total, _ := AntecedentRainfall(readings, after, 1); total != 10 {
+		t.Errorf("once the rain day has closed = %.0f, want 10", total)
 	}
 }
 
@@ -59,30 +77,28 @@ func TestRainfallBetweenLaggedWindow(t *testing.T) {
 		{Date: day("2026-05-31"), Value: 0.2, Valid: true},
 		{Date: day("2026-06-01"), Value: 6.1, Valid: true},
 		{Date: day("2026-06-02"), Value: 24.2, Valid: true},
-		{Date: day("2026-06-03"), Value: 3.4, Valid: true},
 	}
-	sample := day("2026-06-02").Add(10 * time.Hour)
+	sample := day("2026-06-02").Add(12 * time.Hour)
 
-	// "prior" lag = days 2–4 back = 2026-05-29..05-31 → only 05-30 and 05-31 present.
+	// Days 2–4 back = 2026-05-29..05-31 → only 05-30 and 05-31 present.
 	if total, cov := RainfallBetween(readings, sample, 4, 2); math.Abs(total-0.8) > 1e-9 || cov != 2 {
 		t.Errorf("lag[4..2] = %.1f (cov %d), want 0.8 (2)", total, cov)
 	}
-	// AntecedentRainfall(days=2) must equal RainfallBetween(1,0).
-	a, _ := AntecedentRainfall(readings, sample, 2)
-	b, _ := RainfallBetween(readings, sample, 1, 0)
-	if a != b {
-		t.Errorf("AntecedentRainfall(2)=%.1f should equal RainfallBetween(1,0)=%.1f", a, b)
+	// The rain day in progress must be refused.
+	if total, cov := RainfallBetween(readings, sample, 1, 0); total != 0 || cov != 0 {
+		t.Errorf("window including the sample's own rain day = %.1f (cov %d), want refusal", total, cov)
 	}
 }
 
-func TestAntecedentRainfallSkipsInvalid(t *testing.T) {
+func TestAntecedentRainfallSkipsUnusable(t *testing.T) {
 	readings := []hydro.Reading{
-		{Date: day("2026-06-01"), Value: 6.1, Valid: true},
-		{Date: day("2026-06-02"), Value: 99, Valid: false}, // missing/invalid — must be ignored
+		{Date: day("2026-05-30"), Value: 712, Valid: true}, // impossible — above the UK record
+		{Date: day("2026-05-31"), Value: 6.1, Valid: true},
+		{Date: day("2026-06-01"), Value: 99, Valid: false}, // missing/invalid
 	}
-	total, cov := AntecedentRainfall(readings, day("2026-06-02"), 2)
+	total, cov := AntecedentRainfall(readings, day("2026-06-02").Add(12*time.Hour), 3)
 	if total != 6.1 || cov != 1 {
-		t.Errorf("invalid reading not skipped: total=%.1f cov=%d, want 6.1/1", total, cov)
+		t.Errorf("unusable readings not skipped: total=%.1f cov=%d, want 6.1/1", total, cov)
 	}
 }
 

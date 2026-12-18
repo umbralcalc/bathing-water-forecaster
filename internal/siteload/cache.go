@@ -83,5 +83,7 @@ func readEntry(path string, window int) (cacheEntry, bool) {
 	if json.Unmarshal(b, &e) != nil || e.Window != window || len(e.Site.Samples) == 0 {
 		return cacheEntry{}, false
 	}
+	// Entries cached before a fault was known still hold its readings.
+	e.Site.Rain = hydro.ExcludeKnownFaults(e.Site.Gauge, e.Site.Rain)
 	return e, true
 }

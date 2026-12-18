@@ -105,8 +105,8 @@ func (s Site) TrainingSet(cutoff time.Time) []exceedance.CovObservation {
 	return obs
 }
 
-// AntecedentAsOf returns the antecedent rainfall over the window ending at t,
-// using only rainfall observed up to t — the covariate frozen into a commitment.
+// AntecedentAsOf returns the antecedent rainfall over the last WindowDays rain
+// days complete at t, using only rainfall observed up to t — the covariate frozen into a commitment.
 func (s Site) AntecedentAsOf(t time.Time) (float64, bool) {
 	rain, cov := catchment.AntecedentRainfall(s.Rain, t, s.WindowDays)
 	return rain, cov == s.WindowDays

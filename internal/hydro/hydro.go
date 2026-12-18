@@ -62,6 +62,18 @@ type Reading struct {
 	Valid bool // false when the API marks the reading missing/invalid
 }
 
+// MaxDailyRainfallMM is the UK 24-hour rainfall record (Honister Pass, December
+// 2015). The API serves larger daily totals, up to 712 mm, without marking them
+// invalid; they are gauge faults.
+const MaxDailyRainfallMM = 341.4
+
+// Usable reports whether a daily rainfall reading is valid and physically
+// possible. It is checked on use rather than on decoding so that it also covers
+// readings already in the on-disk site cache.
+func (r Reading) Usable() bool {
+	return r.Valid && r.Value >= 0 && r.Value <= MaxDailyRainfallMM
+}
+
 // DailyRainfall returns the station's daily (86400s) rainfall measure, if any.
 func (s Station) DailyRainfall() (Measure, bool) {
 	return s.measure("rainfall", 86400)

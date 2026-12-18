@@ -44,33 +44,42 @@ func LinkRainGauges(stations []hydro.Station, lat, long float64) []RainGauge {
 	return gauges
 }
 
-// AntecedentRainfall sums valid daily rainfall over the window ending on the
-// sample day: the days in [sampleDay − (days−1), sampleDay] inclusive, so days=1
-// is the sample day itself and days=2 is "today plus yesterday". It reports the
-// total and how many of the window's days had a valid reading, so callers can
-// reject windows with gaps.
+// rainDayEndHour is the clock hour at which an EA daily rainfall total closes.
+// Each total runs 09:00–09:00 GMT and is dated by the day it STARTS, so the
+// total dated D is only complete at 09:00 GMT on D+1. Sample times are local
+// clock times and the season falls in British Summer Time, where that is 10:00.
+const rainDayEndHour = 10
+
+// AntecedentRainfall sums usable daily rainfall over the last `days` rain days
+// that were complete when the sample was taken. For a midday sample on day D,
+// days=1 is the total dated D−1 (which ends that morning) and days=2 adds D−2.
+// The total dated D is never used: most of it falls after the sample. It reports
+// the total and how many of the window's days had a usable reading, so callers
+// can reject windows with gaps.
 func AntecedentRainfall(readings []hydro.Reading, sampleTime time.Time, days int) (total float64, covered int) {
 	if days < 1 {
 		return 0, 0
 	}
-	return RainfallBetween(readings, sampleTime, days-1, 0)
+	return RainfallBetween(readings, sampleTime, days, 1)
 }
 
-// RainfallBetween sums valid daily rainfall over a lagged window: the days in
-// [sampleDay − startDaysBack, sampleDay − endDaysBack] inclusive, with
-// startDaysBack ≥ endDaysBack ≥ 0. It is the building block for several rain-lag
-// covariates — e.g. RainfallBetween(.,.,1,0) is the 2-day antecedent total, while
-// RainfallBetween(.,.,6,2) is the "prior-week" lag (days 2–6 before the sample),
-// letting a model separate fresh runoff from earlier catchment wetting.
+// RainfallBetween sums usable daily rainfall over a lagged window of rain days,
+// counted back from the one in progress at the sample time: startDaysBack ≥
+// endDaysBack ≥ 1, where 1 is the most recent complete rain day. Windows reaching
+// the rain day in progress (0) are refused, as they would leak rain that fell
+// after the sample. It is the building block for several rain-lag covariates —
+// RainfallBetween(.,.,2,1) is the 2-day antecedent total and
+// RainfallBetween(.,.,7,3) the "prior-week" lag before it, letting a model
+// separate fresh runoff from earlier catchment wetting.
 func RainfallBetween(readings []hydro.Reading, sampleTime time.Time, startDaysBack, endDaysBack int) (total float64, covered int) {
-	if startDaysBack < endDaysBack || endDaysBack < 0 {
+	if startDaysBack < endDaysBack || endDaysBack < 1 {
 		return 0, 0
 	}
-	sampleDay := truncateDay(sampleTime)
-	lo := sampleDay.AddDate(0, 0, -startDaysBack)
-	hi := sampleDay.AddDate(0, 0, -endDaysBack)
+	inProgress := truncateDay(sampleTime.Add(-rainDayEndHour * time.Hour))
+	lo := inProgress.AddDate(0, 0, -startDaysBack)
+	hi := inProgress.AddDate(0, 0, -endDaysBack)
 	for _, r := range readings {
-		if !r.Valid {
+		if !r.Usable() {
 			continue
 		}
 		d := truncateDay(r.Date)

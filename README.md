@@ -4,7 +4,7 @@ A calibrated forecaster for bathing-water pollution exceedances at the ~451
 designated bathing waters of England, built on Environment Agency open data and
 the [stochadex](https://github.com/umbralcalc/stochadex) simulation engine. For
 each site it estimates the probability that the next routine in-season sample will
-exceed the statutory *E. coli* threshold, commits that probability before the
+exceed an *E. coli* cut-off of 500 per 100 ml, commits that probability before the
 sample is taken, and scores itself openly against the right baselines — including
 the EA's own operational forecast.
 
@@ -50,16 +50,22 @@ Data sources and the verified EA API surface are in [SOURCES.md](SOURCES.md).
 
 ## Results
 
-All scores are out-of-sample, over ~150–220 sites unless noted.
+All scores are out-of-sample, using rain that had fallen before each sample was
+taken. Site counts differ by analysis and are given in the table.
 
 | finding | result |
 |---|---|
-| **Censoring matters, invisibly** | ignoring it (~67% censored) barely moves Brier but worsens **log-loss +22.6%** |
-| **Beats the naive baselines** | backtest log-loss **0.098** vs base-rate 0.121 vs "did it rain" 0.135 |
-| **vs the EA flag** | comparable on Brier, **better on log-loss (0.135 vs 0.197)**; 13 of 22 exceedances landed on days the EA called `normal`; 4 of 7 sites had *no* EA forecast at all |
-| **Pooling** | neutral for data-rich sites, helps the sparse ones (log-loss 0.380 → 0.374) |
-| **Skill ceiling** | a cross-validated fair oracle scores *worse than climatology* — ~250% of the apparent gap is over-fitting; the model already sits at the attainable frontier |
-| **Regional anomaly (SMC)** | over **48,157 leave-one-out forecasts**, conditioning on the inferred anomaly improves log-loss **−4.1%** — the only method that beats the per-site model |
+| **Censoring matters, invisibly** (437 sites) | ignoring it (~61% censored) barely moves Brier but worsens **log-loss +21.8%** |
+| **Beats the naive baselines** (437 sites) | backtest log-loss **0.086** vs base-rate 0.111 vs "did it rain" 0.121 |
+| **vs the EA flag** (4 EA-forecast sites, 902 samples) | level on Brier (0.023 each), **better on log-loss (0.093 vs 0.149)**; 13 of 22 exceedances landed on days the EA called `normal` |
+| **Pooling** (422 sites) | neutral for data-rich sites, helps the sparse ones very slightly (log-loss 0.149 → 0.148) |
+| **Skill ceiling** (138 sites) | a cross-validated fair oracle scores *worse than climatology* — ~215% of the apparent gap is over-fitting; the model already sits at the attainable frontier |
+| **Regional anomaly (SMC)** (up to 220 sites) | over **48,780 leave-one-out forecasts**, conditioning on the inferred anomaly improves log-loss **−3.1%** |
+
+Earlier versions of these results used the rainfall total dated with the sample's own
+day, most of which falls after the sample, and included readings from a faulty gauge.
+Correcting both improved the backtest log-loss from 0.090 to 0.086 and reduced the
+regional anomaly's gain from −4.0% to −3.1% (see [SOURCES.md](SOURCES.md)).
 
 The particle filter recovers a synthetic latent trajectory at correlation 0.86
 from partly-censored data.
@@ -85,7 +91,8 @@ export refuses to replace the file if it has lost more than 10% of its sites, as
 happens when a run is throttled. `make data-refresh` forces a full refetch;
 `make help` lists every target.
 
-The post states the 2-day rainfall window and the form of the model itself, so
+The post states the 2-day rainfall window (the last two 09:00–09:00 rain days
+complete before the sample) and the form of the model itself, so
 edit it as well if either of those changes.
 
 ## Using it
@@ -135,15 +142,18 @@ SOURCES.md  README.md
 ## Limitations
 
 Sampling-limited — skill is capped by weekly, censored, rare-event observation,
-and the model over-predicts in its rare high-probability forecasts. A single
-determinand and threshold (*E. coli* > 500) so far. The anomaly is inferred with
+and the model over-predicts in its rare high-probability forecasts. The usable
+record starts in 2012: earlier samples have no *E. coli* count. A single determinand
+and threshold (*E. coli* > 500) so far; that threshold is a working single-sample
+cut-off, not a statutory limit, since the legal standards are percentiles over many
+samples and differ for inland waters (see [SOURCES.md](SOURCES.md)). The anomaly is inferred with
 fixed, lightly-calibrated process parameters. Proof-of-commit is demonstrated
 retrospectively rather than from a live accumulating ledger.
 
 ## Attribution
 
 Contains public sector information from the Environment Agency (Bathing Water
-Quality, Hydrology, Flood-Monitoring and RiskPrediction APIs) licensed under the
+Quality, Hydrology and RiskPrediction APIs) licensed under the
 Open Government Licence v3.0. This is a non-commercial public-interest
 methodological exercise, is not affiliated with or endorsed by the Environment
 Agency, and is **not an official source of advice on bathing-water safety** — for
