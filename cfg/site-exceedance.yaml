@@ -1,0 +1,94 @@
+# Single-site exceedance model: Seaton Sluice (04700). Deterministic.
+#
+#   stochadex --config cfg/site-exceedance.yaml
+#
+# The YAML counterpart of compose.Run (internal/compose/compose.go). One step is
+# one sample day, not one calendar day: the 24 most recent samples in the model
+# export of 2026-12-18, oldest first. Coefficients are that export's (rounded)
+# fit, so they need updating by hand after a refit. The time-0 rows are
+# placeholders.
+partitions:
+
+- name: inputs            # rain over the two rain days before the sample (mm), day-of-year angle
+  iteration:
+    type: from_storage
+    data:                 # [rain, sin, cos]; the first row is the initial state
+    - [0, 0, 0]
+    - [0, 0.232243, -0.972658]  # 2025-06-18
+    - [2, 0.096613, -0.995322]  # 2025-06-26
+    - [3.6, -0.006451, -0.999979]  # 2025-07-02
+    - [0, -0.177529, -0.984116]  # 2025-07-12
+    - [5.6, -0.261414, -0.965227]  # 2025-07-17
+    - [0.2, -0.359472, -0.933156]  # 2025-07-23
+    - [1.2, -0.499069, -0.866562]  # 2025-08-01
+    - [0, -0.571667, -0.820486]  # 2025-08-06
+    - [0.4, -0.67882, -0.734304]  # 2025-08-14
+    - [0.4, -0.762114, -0.647443]  # 2025-08-21
+    - [0.6, -0.83437, -0.551205]  # 2025-08-28
+    - [4.9, -0.894542, -0.446983]  # 2025-09-04
+    - [6.6, -0.957852, -0.287261]  # 2025-09-14
+    - [2.6, -0.975336, -0.220724]  # 2025-09-18
+    - [0, 0.57519, -0.81802]  # 2026-05-27
+    - [1.8, 0.363482, -0.931601]  # 2026-06-10
+    - [0.1, 0.232243, -0.972658]  # 2026-06-18
+    - [1.1, 0.010751, -0.999942]  # 2026-07-01
+    - [0, -0.109446, -0.993993]  # 2026-07-08
+    - [0, -0.294462, -0.955663]  # 2026-07-19
+    - [7.3, -0.543105, -0.839665]  # 2026-08-04
+    - [0.1, -0.715795, -0.69831]  # 2026-08-17
+    - [0.3, -0.83437, -0.551205]  # 2026-08-28
+    - [0, -0.935835, -0.352439]  # 2026-09-10
+  init_state_values: [0, 0, 0]
+  state_history_depth: 1
+  seed: 0
+
+- name: baseline          # the site's typical log E. coli count
+  iteration: {type: constant_values}
+  init_state_values: [1.3662]
+  state_history_depth: 1
+  seed: 0
+
+- name: season            # the yearly cycle
+  iteration:
+    type: expression
+    fields: [{name: effect}]
+    outputs: ["beta_sin * day[1] + beta_cos * day[2]"]
+  params: {day: [0, 0, 0], beta_sin: [-0.4516], beta_cos: [1.0171]}
+  params_from_upstream: {day: {upstream: inputs}}
+  init_state_values: [0]
+  state_history_depth: 1
+  seed: 0
+
+- name: rainfall          # the effect of recent rain
+  iteration:
+    type: expression
+    fields: [{name: effect}]
+    outputs: ["beta_rain * day[0]"]
+  params: {day: [0, 0, 0], beta_rain: [0.19665]}
+  params_from_upstream: {day: {upstream: inputs}}
+  init_state_values: [0]
+  state_history_depth: 1
+  seed: 0
+
+- name: concentration     # mean log count, and P(count > threshold)
+  iteration:
+    type: expression
+    fields: [{name: mu}, {name: p_exceed}]
+    bindings:
+    - {name: mean, expr: "base + seas + rain"}
+    outputs:
+    - "mean"
+    - "0.5 * erfc((log(threshold) - mean) / (sigma * sqrt(2)))"
+  params: {base: [0], seas: [0], rain: [0], sigma: [2.218], threshold: [500]}
+  params_from_upstream:
+    base: {upstream: baseline}
+    seas: {upstream: season}
+    rain: {upstream: rainfall}
+  init_state_values: [0, 0]
+  state_history_depth: 1
+  seed: 0
+
+simulation:
+  termination_condition: {type: number_of_steps, max_steps: 24}
+  timestep_function: {type: constant, stepsize: 1.0}
+  init_time_value: 0.0

@@ -1,0 +1,74 @@
+# Shared regional "wet-week" anomaly driving three Northumberland and Tyneside
+# sites. Random, but reproducible from the anomaly's seed.
+#
+#   stochadex --config cfg/regional-anomaly.yaml
+#
+# The YAML counterpart of compose.RunRegional (internal/compose/regional.go) with
+# the defaults of cmd/anomaly-sim. One step is one week. theta, sigma and lambda
+# are hand-set, not fitted, and rain and season are left out: base is each site's
+# fitted intercept. Site values are from the model export of 2026-12-18. The
+# time-0 rows are placeholders.
+partitions:
+
+- name: anomaly           # z: a random effect that drifts back towards zero
+  iteration: {type: ornstein_uhlenbeck}
+  params: {thetas: [0.4], mus: [0.0], sigmas: [0.6]}
+  init_state_values: [0.0]
+  state_history_depth: 1
+  seed: 20240807
+
+- name: conc_04600        # Blyth South Beach
+  iteration:
+    type: expression
+    fields: [{name: mu}, {name: p_exceed}, {name: contribution}]
+    bindings:
+    - {name: push, expr: "lambda * z"}
+    - {name: mean, expr: "base + push"}
+    outputs:
+    - "mean"
+    - "0.5 * erfc((log(threshold) - mean) / (sigma * sqrt(2)))"
+    - "push"
+  params: {z: [0], base: [-0.3681], sigma: [2.0619], lambda: [1.0], threshold: [500]}
+  params_from_upstream: {z: {upstream: anomaly}}
+  init_state_values: [0, 0, 0]
+  state_history_depth: 1
+  seed: 0
+
+- name: conc_04700        # Seaton Sluice
+  iteration:
+    type: expression
+    fields: [{name: mu}, {name: p_exceed}, {name: contribution}]
+    bindings:
+    - {name: push, expr: "lambda * z"}
+    - {name: mean, expr: "base + push"}
+    outputs:
+    - "mean"
+    - "0.5 * erfc((log(threshold) - mean) / (sigma * sqrt(2)))"
+    - "push"
+  params: {z: [0], base: [1.3662], sigma: [2.218], lambda: [1.0], threshold: [500]}
+  params_from_upstream: {z: {upstream: anomaly}}
+  init_state_values: [0, 0, 0]
+  state_history_depth: 1
+  seed: 0
+
+- name: conc_04800        # Whitley Bay
+  iteration:
+    type: expression
+    fields: [{name: mu}, {name: p_exceed}, {name: contribution}]
+    bindings:
+    - {name: push, expr: "lambda * z"}
+    - {name: mean, expr: "base + push"}
+    outputs:
+    - "mean"
+    - "0.5 * erfc((log(threshold) - mean) / (sigma * sqrt(2)))"
+    - "push"
+  params: {z: [0], base: [0.6704], sigma: [1.9672], lambda: [1.0], threshold: [500]}
+  params_from_upstream: {z: {upstream: anomaly}}
+  init_state_values: [0, 0, 0]
+  state_history_depth: 1
+  seed: 0
+
+simulation:
+  termination_condition: {type: number_of_steps, max_steps: 20}
+  timestep_function: {type: constant, stepsize: 1.0}
+  init_time_value: 0.0
