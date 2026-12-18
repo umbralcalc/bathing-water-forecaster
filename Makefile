@@ -5,7 +5,7 @@
 WORKERS ?= 8          # concurrent site fetches (higher risks EA API throttling)
 LIMIT   ?= 0          # cap number of sites (0 = all designated sites)
 BLOG    ?= ../umbralcalc.github.io
-OUT      = $(strip $(BLOG))/data/bathing-water-forecaster.js
+OUT      = $(strip $(BLOG))/data/bathing-water-forecaster.json
 
 .DEFAULT_GOAL := help
 .PHONY: data data-refresh check-blog build test fmt vet clean help

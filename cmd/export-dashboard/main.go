@@ -1,15 +1,14 @@
 // Command export-dashboard fits the rain+season model for a set of sites and
 // writes their coefficients, locations, and recent resolved samples as
-// `window.FORECAST_DATA` to the data file behind the blog post that presents them
+// JSON to the data file behind the blog post that presents them
 // (umbralcalc.github.io). The post computes P(exceedance) client-side from these
 // coefficients — the idea of shipping the fitted model to the reader so the
 // rainfall→exceedance explorer runs live.
 //
-//	export-dashboard -all -out ../umbralcalc.github.io/data/bathing-water-forecaster.js
+//	export-dashboard -all -out ../umbralcalc.github.io/data/bathing-water-forecaster.json
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
@@ -70,7 +69,7 @@ func main() {
 	maxAge := flag.Duration("max-age", 7*24*time.Hour, "refetch a cached site once it is older than this (0 = never)")
 	refresh := flag.Bool("refresh", false, "ignore the cache and refetch every site")
 	minKeep := flag.Float64("min-keep", 0.9, "refuse to overwrite -out if the run exports less than this fraction of the sites already in it (0 disables)")
-	out := flag.String("out", "../umbralcalc.github.io/data/bathing-water-forecaster.js", "output file")
+	out := flag.String("out", "../umbralcalc.github.io/data/bathing-water-forecaster.json", "output file")
 	flag.Parse()
 	if *pointsCSV != "" {
 		*all = false
@@ -156,7 +155,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("marshal: %v", err)
 	}
-	if err := os.WriteFile(*out, []byte("window.FORECAST_DATA = "+string(blob)+";\n"), 0o644); err != nil {
+	if err := os.WriteFile(*out, append(blob, '\n'), 0o644); err != nil {
 		log.Fatalf("write: %v", err)
 	}
 	fmt.Printf("wrote %d sites to %s (%d from cache, %d freshly fetched, %d unavailable)\n",
@@ -236,22 +235,16 @@ func exportSite(site forecast.Site, window int, threshold float64, recent int) (
 	}, true
 }
 
-// publishedSiteCount reads the site count out of an existing export, which is
-// a `window.FORECAST_DATA = {...};` assignment rather than bare JSON.
+// publishedSiteCount reads the site count out of an existing export.
 func publishedSiteCount(path string) (int, bool) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return 0, false
 	}
-	i := bytes.IndexByte(b, '{')
-	j := bytes.LastIndexByte(b, '}')
-	if i < 0 || j <= i {
-		return 0, false
-	}
 	var prev struct {
 		Sites []json.RawMessage `json:"sites"`
 	}
-	if json.Unmarshal(b[i:j+1], &prev) != nil {
+	if json.Unmarshal(b, &prev) != nil {
 		return 0, false
 	}
 	return len(prev.Sites), true

@@ -70,7 +70,7 @@ The interactive map and the per-site explorer are part of the blog post
 [What is the probability of bathing water pollution across England?](https://umbralcalc.github.io/posts/what_is_the_probability_of_bathing_water_pollution_across_england.html).
 The post computes everything client-side from the fitted coefficients this
 repository exports, so a refit only has to replace one file in the blog's
-repository, `data/bathing-water-forecaster.js`.
+repository, `data/bathing-water-forecaster.json`.
 
 Refit and write that file in one command (cached per site under `data/raw/`, so
 re-runs are fast — only sites whose cache is stale hit the network):
