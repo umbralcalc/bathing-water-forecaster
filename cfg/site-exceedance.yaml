@@ -7,7 +7,7 @@
 #
 # The YAML counterpart of compose.Run (internal/compose/compose.go). One step is
 # one sample day, not one calendar day: the 24 most recent samples in the model
-# export of 2026-12-18, oldest first. Coefficients are that export's (rounded)
+# export of 2026-12-19, oldest first. Coefficients are that export's (rounded)
 # fit, so they need updating by hand after a refit. The time-0 rows are
 # placeholders.
 partitions:
@@ -47,7 +47,7 @@ partitions:
 
 - name: baseline          # the site's typical log E. coli count
   iteration: {type: constant_values}
-  init_state_values: [1.3662]
+  init_state_values: [1.2914]
   state_history_depth: 1
   seed: 0
 
@@ -56,18 +56,18 @@ partitions:
     type: expression
     fields: [{name: effect}]
     outputs: ["beta_sin * day[1] + beta_cos * day[2]"]
-  params: {day: [0, 0, 0], beta_sin: [-0.4516], beta_cos: [1.0171]}
+  params: {day: [0, 0, 0], beta_sin: [-0.4692], beta_cos: [1.0772]}
   params_from_upstream: {day: {upstream: inputs}}
   init_state_values: [0]
   state_history_depth: 1
   seed: 0
 
-- name: rainfall          # the effect of recent rain
+- name: rainfall          # the effect of recent rain, levelling off as the total grows
   iteration:
     type: expression
     fields: [{name: effect}]
-    outputs: ["beta_rain * day[0]"]
-  params: {day: [0, 0, 0], beta_rain: [0.19665]}
+    outputs: ["beta_rain * scale * log(1 + day[0] / scale)"]
+  params: {day: [0, 0, 0], beta_rain: [0.27944], scale: [20]}
   params_from_upstream: {day: {upstream: inputs}}
   init_state_values: [0]
   state_history_depth: 1
@@ -82,7 +82,7 @@ partitions:
     outputs:
     - "mean"
     - "0.5 * erfc((log(threshold) - mean) / (sigma * sqrt(2)))"
-  params: {base: [0], seas: [0], rain: [0], sigma: [2.218], threshold: [500]}
+  params: {base: [0], seas: [0], rain: [0], sigma: [2.2371], threshold: [500]}
   params_from_upstream:
     base: {upstream: baseline}
     seas: {upstream: season}

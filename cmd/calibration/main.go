@@ -1,6 +1,6 @@
 // Command calibration measures where the published forecast over-predicts, and
 // why. It produces the figures quoted in the blog post, along with the rain
-// limits its map warns beyond.
+// limit its map warns beyond.
 //
 // Every sample is forecast from the same site's strictly earlier samples with the
 // model the map uses, then compared with what the lab found. Two further columns
@@ -8,8 +8,8 @@
 //
 //   - in-sample: the fit to all of the site's samples, scored on those samples.
 //     Over-prediction that is absent here comes from learning from too few samples.
-//   - levelled: the same backtest with the rain effect capped. Over-prediction
-//     that is absent here comes from assuming that rain's effect never levels off.
+//   - straight: the same backtest if every mm of rain counted equally, to show what
+//     letting rain's effect level off (exceedance.RainEffect) achieves.
 //
 // It reads the site cache that `make data` fills, and takes a few minutes.
 package main
@@ -34,24 +34,19 @@ const (
 	windows  = 3
 	minTrain = 40 // as many samples as a site needs to be on the map
 
-	// The limits the post's map warns beyond (mm).
-	maxLastDay, maxEarlier, maxTotal = 30, 40, 50
+	maxLastDay = 40 // the last day's rain (mm) beyond which the post's map warns
 )
 
 type sample struct {
 	t             time.Time
-	obs, levelled exceedance.CovObservation
+	obs, straight exceedance.CovObservation
 	exceeded, det bool
 }
 
 type scored struct {
 	lastDay, earlier             float64
-	backtest, inSample, levelled float64
+	backtest, inSample, straight float64
 	exceeded                     bool
-}
-
-func (s scored) withinLimits() bool {
-	return s.lastDay <= maxLastDay && s.earlier <= maxEarlier && s.lastDay+s.earlier <= maxTotal
 }
 
 func main() {
@@ -120,20 +115,20 @@ func siteSamples(site forecast.Site, threshold float64) []sample {
 		row.exceeded, row.det = forecast.Exceeded(s.EColi, threshold)
 		row.obs = exceedance.CovObservation{LogValue: o.LogValue, Censoring: o.Censoring,
 			Covars: append(append([]float64(nil), rain...), math.Sin(angle), math.Cos(angle))}
-		row.levelled = row.obs
-		row.levelled.Covars = level(row.obs.Covars)
+		row.straight = row.obs
+		row.straight.Covars = straighten(row.obs.Covars)
 		rows = append(rows, row)
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].t.Before(rows[j].t) })
 	return rows
 }
 
-// level caps each window's rain total: 20 mm over one day, 5 mm more for each
-// further day.
-func level(covars []float64) []float64 {
+// straighten undoes exceedance.RainEffect ahead of time, so that the model sees the
+// plain rain totals.
+func straighten(covars []float64) []float64 {
 	out := append([]float64(nil), covars...)
 	for k := 0; k < windows; k++ {
-		out[k] = math.Min(out[k], float64(20+5*k))
+		out[k] = exceedance.RainScaleMM * math.Expm1(out[k]/exceedance.RainScaleMM)
 	}
 	return out
 }
@@ -157,7 +152,7 @@ func plausible(fits exceedance.Average) bool {
 
 func score(rows []sample, full exceedance.Average, threshold float64) []scored {
 	var out []scored
-	var train, levelled []exceedance.CovObservation
+	var train, straight []exceedance.CovObservation
 	for _, r := range rows {
 		if r.det && len(train) >= minTrain {
 			// A fit the map would not have shown is not scored.
@@ -167,12 +162,12 @@ func score(rows []sample, full exceedance.Average, threshold float64) []scored {
 					earlier:  r.obs.Covars[windows-1] - r.obs.Covars[0],
 					backtest: fit.ExceedanceProb(r.obs.Covars, threshold),
 					inSample: full.ExceedanceProb(r.obs.Covars, threshold),
-					levelled: exceedance.FitAverage(levelled, windows).ExceedanceProb(r.levelled.Covars, threshold),
+					straight: exceedance.FitAverage(straight, windows).ExceedanceProb(r.straight.Covars, threshold),
 					exceeded: r.exceeded,
 				})
 			}
 		}
-		train, levelled = append(train, r.obs), append(levelled, r.levelled)
+		train, straight = append(train, r.obs), append(straight, r.straight)
 	}
 	return out
 }
@@ -180,8 +175,8 @@ func score(rows []sample, full exceedance.Average, threshold float64) []scored {
 func report(all []scored, samples, wet []float64) {
 	fmt.Printf("\n%d sites; a typical one has %.0f samples, %.0f of them after a day with 20 mm or more\n",
 		len(samples), median(samples), median(wet))
-	fmt.Printf("\nAverage forecast against the share that exceeded (%%)\n\n  %-28s %7s %9s %9s %10s %9s\n",
-		"samples", "n", "exceeded", "backtest", "in-sample", "levelled")
+	fmt.Printf("\nAverage forecast against the share that exceeded (%%)\n\n  %-30s %7s %9s %9s %10s %9s\n",
+		"samples", "n", "exceeded", "backtest", "in-sample", "straight")
 	lastDay := func(lo, hi float64) func(scored) bool {
 		return func(s scored) bool { return s.lastDay >= lo && s.lastDay < hi }
 	}
@@ -193,22 +188,20 @@ func report(all []scored, samples, wet []float64) {
 		{"last day under 20 mm", lastDay(0, 20)},
 		{"last day 20 to 30 mm", lastDay(20, 30)},
 		{"last day 30 to 40 mm", lastDay(30, 40)},
-		{"last day 40 mm or more", lastDay(40, math.Inf(1))},
-		{"two days before, over 40 mm", func(s scored) bool { return s.earlier > maxEarlier }},
-		{"three days, over 50 mm", func(s scored) bool { return s.lastDay+s.earlier > maxTotal }},
-		{"within the map's limits", scored.withinLimits},
-		{"beyond the map's limits", func(s scored) bool { return !s.withinLimits() }},
+		{"last day 40 mm or more", lastDay(maxLastDay, math.Inf(1))},
+		{"two days before, 20 to 40 mm", func(s scored) bool { return s.earlier >= 20 && s.earlier < 40 }},
+		{"two days before, 40 mm or more", func(s scored) bool { return s.earlier >= 40 }},
 	} {
 		var n, y, a, b, c float64
 		for _, s := range all {
 			if g.in(s) {
-				n, a, b, c = n+1, a+s.backtest, b+s.inSample, c+s.levelled
+				n, a, b, c = n+1, a+s.backtest, b+s.inSample, c+s.straight
 				if s.exceeded {
 					y++
 				}
 			}
 		}
-		fmt.Printf("  %-28s %7.0f %9.1f %9.1f %10.1f %9.1f\n", g.name, n, 100*y/n, 100*a/n, 100*b/n, 100*c/n)
+		fmt.Printf("  %-30s %7.0f %9.1f %9.1f %10.1f %9.1f\n", g.name, n, 100*y/n, 100*a/n, 100*b/n, 100*c/n)
 	}
 
 	fmt.Printf("\nForecasts of 50%% or more (%%)\n\n  %-28s %7s %9s %9s\n", "scored", "n", "forecast", "exceeded")

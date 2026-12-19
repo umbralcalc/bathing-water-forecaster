@@ -157,7 +157,7 @@ func backtestSite(site forecast.Site, threshold float64, minTrain int, wetCut fl
 			out.base = append(out.base, resolution(pBase, cur.exceeded))
 			out.rain = append(out.rain, resolution(pRain, cur.exceeded))
 			for k, r := range fit {
-				p := r.ExceedanceProb([]float64{cur.rain[k]}, threshold)
+				p := r.ExceedanceProb([]float64{exceedance.RainEffect(cur.rain[k])}, threshold)
 				out.windows[k] = append(out.windows[k], resolution(p, cur.exceeded))
 			}
 		}

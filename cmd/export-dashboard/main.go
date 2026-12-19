@@ -49,14 +49,15 @@ type siteOut struct {
 }
 
 type fitOut struct {
-	Beta  [4]float64 `json:"beta"` // [intercept, rain, sin, cos]
+	Beta  [4]float64 `json:"beta"` // [intercept, levelled rain, sin, cos]
 	Sigma float64    `json:"sigma"`
 }
 
 type dataOut struct {
 	Generated string    `json:"generated"`
 	Threshold float64   `json:"threshold"`
-	Windows   []int     `json:"windows"` // days of rain each of a site's fits uses
+	Windows   []int     `json:"windows"`   // days of rain each of a site's fits uses
+	RainScale float64   `json:"rainScale"` // mm; see exceedance.RainEffect
 	Sites     []siteOut `json:"sites"`
 }
 
@@ -100,6 +101,7 @@ func main() {
 		Generated: time.Now().UTC().Format("2006-01-02"),
 		Threshold: *threshold,
 		Windows:   windows,
+		RainScale: exceedance.RainScaleMM,
 	}
 
 	// The per-site work is independent and network-bound, so fan it out across a

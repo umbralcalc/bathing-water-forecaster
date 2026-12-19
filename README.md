@@ -33,7 +33,7 @@ The latent log-concentration is Gaussian (log-normal counts — the family the r
 classification itself uses):
 
 ```
-log c = baseline + season(day-of-year) + β·antecedent-rain  (+ λ·regional-anomaly)
+log c = baseline + season(day-of-year) + β·f(antecedent-rain)  (+ λ·regional-anomaly)
 P(exceed) = P(log c > log threshold)
 ```
 
@@ -45,6 +45,15 @@ forecasts), choosing a window per site made log-loss **2.6% worse** than a fixed
 2-day window, while averaging the same three windows everywhere made it **2.7%
 better**, in all 11 seasons. The averaging was found during that test, so later
 seasons are its real confirmation.
+
+In the forecast, rain's effect levels off: `f(r) = 20·log(1 + r/20)` for a total of
+`r` mm (`exceedance.RainEffect`), close to `r` for light rain. Pollution stops rising
+after very heavy rain, so with a straight line the forecast after 40 mm or more in a
+day averaged 56% when 26% exceeded; it now averages 41%. Of 13 levelling shapes,
+this was one of the two best on seasons to 2020, and it improved log-loss on
+2021–2026 by 1.1% (95% interval 0.2% to 2.4%). `go run ./cmd/calibration` shows what over-prediction is left.
+The window comparison above was made before this change. The single 2-day analyses
+below keep the straight line, `f(r) = r`.
 
 `forecast`, `exceedance-backtest`, `vs-ea-prediction`, `explain` and
 `export-dashboard` use the average. The other analyses, the stochadex partition
@@ -71,12 +80,16 @@ taken. Site counts differ by analysis and are given in the table.
 | finding | result |
 |---|---|
 | **Censoring matters, invisibly** (437 sites) | ignoring it (~61% censored) barely moves Brier but worsens **log-loss +21.8%** |
-| **Beats the naive baselines** (448 sites) | backtest log-loss **0.084** vs base-rate 0.111 vs "did it rain" 0.120 |
-| **Averaging rain windows** (448 sites) | log-loss **0.0837** vs 0.0898, 0.0864 and 0.0861 for the 1, 2 and 3-day windows alone, on the same 84,568 samples |
+| **Beats the naive baselines** (448 sites) | backtest log-loss **0.083** vs base-rate 0.111 vs "did it rain" 0.120 |
+| **Averaging rain windows** (448 sites) | log-loss **0.0832** vs 0.0875, 0.0847 and 0.0849 for the 1, 2 and 3-day windows alone, on the same 84,571 samples |
 | **vs the EA flag** (4 EA-forecast sites, 905 samples) | about level on Brier (0.022 vs 0.023), **better on log-loss (0.091 vs 0.148)**; 13 of 22 exceedances landed on days the EA called `normal` |
 | **Pooling** (422 sites) | neutral for data-rich sites, helps the sparse ones very slightly (log-loss 0.149 → 0.148) |
 | **Skill ceiling** (138 sites) | a cross-validated fair oracle scores *worse than climatology* — ~215% of the apparent gap is over-fitting; the model already sits at the attainable frontier |
 | **Regional anomaly (SMC)** (up to 220 sites) | over **48,780 leave-one-out forecasts**, conditioning on the inferred anomaly improves log-loss **−3.1%** |
+
+The EA comparison was run before rain's effect was made to level off. Rerun on three
+EA-forecast sites (704 samples), that change left it level: log-loss 0.113 before and
+after, against 0.190 for the EA flag.
 
 Earlier versions of these results used the rainfall total dated with the sample's own
 day, most of which falls after the sample, and included readings from a faulty gauge.

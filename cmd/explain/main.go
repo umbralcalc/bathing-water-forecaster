@@ -87,7 +87,7 @@ func main() {
 
 	fmt.Printf("Site %s — %s   (gauge %s, averaging rain windows of 1 to %d days)\n", *point, site.Name, site.Gauge, w)
 	for k, r := range fit {
-		fmt.Printf("Fitted: log E.coli ~ Normal(%.2f + %.4f·rain%dd + season, %.2f)\n",
+		fmt.Printf("Fitted: log E.coli ~ Normal(%.2f + %.4f·levelled(rain%dd) + season, %.2f)\n",
 			r.Beta[0], r.Beta[1], k+1, r.Sigma)
 	}
 	base := fit.ExceedanceProb(neutral, *threshold)

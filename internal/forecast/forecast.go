@@ -27,7 +27,7 @@ import (
 // ModelParams records the fitted single-site model behind a prediction, so a
 // commitment is fully reproducible from the ledger.
 type ModelParams struct { // one per rain window
-	Beta  []float64 `json:"beta"` // Beta[0] intercept, Beta[1] rain coefficient
+	Beta  []float64 `json:"beta"` // Beta[0] intercept, Beta[1] slope on exceedance.RainEffect(rain)
 	Sigma float64   `json:"sigma"`
 }
 
