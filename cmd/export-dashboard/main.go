@@ -1,7 +1,9 @@
 // Command export-dashboard fits the averaged rain+season model for a set of sites and
 // writes their coefficients, locations, and recent resolved samples as
 // JSON to the data file behind the blog post that presents them
-// (umbralcalc.github.io). The post computes P(exceedance) client-side from these
+// (umbralcalc.github.io). Each site carries an E. coli fit and, where usable, an
+// enterococci fit; the chance that either exceeds is the larger of their two
+// probabilities (forecast.EitherProb). The post computes P(exceedance) client-side from these
 // coefficients — the idea of shipping the fitted model to the reader so the
 // rainfall→exceedance explorer runs live.
 //
@@ -32,20 +34,22 @@ import (
 
 type sampleOut struct {
 	Date  string  `json:"date"`
-	Rain  float64 `json:"rain"`  // over the last complete rain day
-	State int     `json:"state"` // 1 exceeded, 0 ok, -1 censored-below (definitely ok)
+	Rain  float64 `json:"rain"`     // over the last complete rain day
+	State int     `json:"state"`    // 1 exceeded, 0 ok, -1 censored-below (definitely ok)
+	Ent   int     `json:"entState"` // the same for enterococci
 }
 
 type siteOut struct {
-	Point  string      `json:"point"`
-	Name   string      `json:"name"`
-	Region string      `json:"region"`
-	Lat    float64     `json:"lat"`
-	Long   float64     `json:"long"`
-	Gauge  string      `json:"gauge"`
-	Fits   []fitOut    `json:"fits"` // one per window; P(exceed) is their mean
-	N      int         `json:"n"`
-	Sample []sampleOut `json:"samples"`
+	Point   string      `json:"point"`
+	Name    string      `json:"name"`
+	Region  string      `json:"region"`
+	Lat     float64     `json:"lat"`
+	Long    float64     `json:"long"`
+	Gauge   string      `json:"gauge"`
+	Fits    []fitOut    `json:"fits"`              // one per window, for E. coli; P(exceed) is their mean
+	EntFits []fitOut    `json:"entFits,omitempty"` // the same for enterococci; absent if no usable fit
+	N       int         `json:"n"`
+	Sample  []sampleOut `json:"samples"`
 }
 
 type fitOut struct {
@@ -55,9 +59,10 @@ type fitOut struct {
 
 type dataOut struct {
 	Generated string    `json:"generated"`
-	Threshold float64   `json:"threshold"`
-	Windows   []int     `json:"windows"`   // days of rain each of a site's fits uses
-	RainScale float64   `json:"rainScale"` // mm; see exceedance.RainEffect
+	Threshold float64   `json:"threshold"`    // E. coli
+	EntCut    float64   `json:"entThreshold"` // enterococci
+	Windows   []int     `json:"windows"`      // days of rain each of a site's fits uses
+	RainScale float64   `json:"rainScale"`    // mm; see exceedance.RainEffect
 	Sites     []siteOut `json:"sites"`
 }
 
@@ -68,6 +73,7 @@ func main() {
 	dist := flag.Float64("dist", 15, "rain-gauge search radius (km)")
 	window := flag.Int("window", 3, "longest rain window (days); the forecast averages windows of 1 to this many days")
 	threshold := flag.Float64("threshold", 500, "E. coli exceedance cut")
+	entThreshold := flag.Float64("ent-threshold", 200, "enterococci exceedance cut (count/100ml)")
 	recent := flag.Int("recent", 24, "recent resolved samples to include per site")
 	workers := flag.Int("workers", 8, "concurrent site fetches (higher risks EA API throttling)")
 	cacheDir := flag.String("cache", "data/raw/sites", "directory for cached site pulls (\"\" disables)")
@@ -100,6 +106,7 @@ func main() {
 	data := dataOut{
 		Generated: time.Now().UTC().Format("2006-01-02"),
 		Threshold: *threshold,
+		EntCut:    *entThreshold,
 		Windows:   windows,
 		RainScale: exceedance.RainScaleMM,
 	}
@@ -126,7 +133,7 @@ func main() {
 				} else {
 					atomic.AddInt64(&fresh, 1)
 				}
-				if so, ok := exportSite(site, *window, *threshold, *recent); ok {
+				if so, ok := exportSite(site, *window, forecast.Cuts(*threshold, *entThreshold), *recent); ok {
 					results <- so
 				}
 			}
@@ -175,48 +182,45 @@ func main() {
 		len(data.Sites), *out, hits, fresh, failed)
 }
 
-func exportSite(site forecast.Site, window int, threshold float64, recent int) (siteOut, bool) {
+func exportSite(site forecast.Site, window int, cuts []forecast.Cut, recent int) (siteOut, bool) {
 	type meta struct {
-		t     time.Time
-		rain  float64
-		state int
+		t      time.Time
+		rain   float64
+		states [2]int // one per cut
 	}
-	var obs []exceedance.CovObservation
+	obs := make([][]exceedance.CovObservation, len(cuts))
 	var rows []meta
 	for _, s := range site.Samples {
-		o, ok := exceedance.ObservationFromCount(s.EColi)
-		if !ok {
-			continue
-		}
 		rain, ok := catchment.AntecedentTotals(site.Rain, s.Time, window)
 		if !ok {
 			continue
 		}
 		ang := 2 * math.Pi * float64(s.Time.YearDay()) / 365.25
-		obs = append(obs, exceedance.CovObservation{LogValue: o.LogValue, Censoring: o.Censoring, Covars: append(append([]float64(nil), rain...), math.Sin(ang), math.Cos(ang))})
-		exc, det := forecast.Exceeded(s.EColi, threshold)
-		st := 0
-		switch {
-		case !det:
-			st = -1
-		case exc:
-			st = 1
+		covars := append(append([]float64(nil), rain...), math.Sin(ang), math.Cos(ang))
+		row := meta{t: s.Time, rain: rain[0]}
+		for j, c := range cuts {
+			if o, ok := exceedance.ObservationFromCount(c.Count(s)); ok {
+				obs[j] = append(obs[j], exceedance.CovObservation{LogValue: o.LogValue, Censoring: o.Censoring, Covars: covars})
+			}
+			switch exc, det := forecast.Exceeded(c.Count(s), c.Threshold); {
+			case !det:
+				row.states[j] = -1
+			case exc:
+				row.states[j] = 1
+			}
 		}
-		rows = append(rows, meta{s.Time, rain[0], st})
+		if s.EColi.Present {
+			rows = append(rows, row)
+		}
 	}
-	if len(obs) < 40 {
+	// Without a usable E. coli fit a site is left off the map. Enterococci alone can
+	// be missing: that happens where almost every count is below the detection limit,
+	// so exceedances are rare and the E. coli forecast stands on its own.
+	fits, ok := exportFits(obs[0], window)
+	if !ok {
 		return siteOut{}, false
 	}
-	var fits []fitOut
-	for _, f := range exceedance.FitAverage(obs, window) {
-		if !f.Plausible() {
-			return siteOut{}, false // degenerate fit (e.g. all-censored site, σ→0)
-		}
-		fits = append(fits, fitOut{
-			Beta:  [4]float64{round4(f.Beta[0]), round5(f.Beta[1]), round4(f.Beta[2]), round4(f.Beta[3])},
-			Sigma: round4(f.Sigma),
-		})
-	}
+	entFits, _ := exportFits(obs[1], window)
 
 	// Most-recent resolved samples for the overlay.
 	sort.Slice(rows, func(i, j int) bool { return rows[i].t.After(rows[j].t) })
@@ -225,7 +229,7 @@ func exportSite(site forecast.Site, window int, threshold float64, recent int) (
 	}
 	samples := make([]sampleOut, 0, len(rows))
 	for _, m := range rows {
-		samples = append(samples, sampleOut{Date: m.t.Format("2006-01-02"), Rain: round1(m.rain), State: m.state})
+		samples = append(samples, sampleOut{Date: m.t.Format("2006-01-02"), Rain: round1(m.rain), State: m.states[0], Ent: m.states[1]})
 	}
 
 	region := ""
@@ -235,8 +239,27 @@ func exportSite(site forecast.Site, window int, threshold float64, recent int) (
 	return siteOut{
 		Point: site.Point, Name: site.Name, Region: region,
 		Lat: round4(site.Lat), Long: round4(site.Long), Gauge: site.Gauge,
-		Fits: fits, N: len(obs), Sample: samples,
+		Fits: fits, EntFits: entFits, N: len(obs[0]), Sample: samples,
 	}, true
+}
+
+// exportFits fits one determinand, refusing sites with too few samples or a
+// degenerate fit (e.g. all-censored, σ→0).
+func exportFits(obs []exceedance.CovObservation, window int) ([]fitOut, bool) {
+	if len(obs) < 40 {
+		return nil, false
+	}
+	var fits []fitOut
+	for _, f := range exceedance.FitAverage(obs, window) {
+		if !f.Plausible() {
+			return nil, false
+		}
+		fits = append(fits, fitOut{
+			Beta:  [4]float64{round4(f.Beta[0]), round5(f.Beta[1]), round4(f.Beta[2]), round4(f.Beta[3])},
+			Sigma: round4(f.Sigma),
+		})
+	}
+	return fits, true
 }
 
 // publishedSiteCount reads the site count out of an existing export.

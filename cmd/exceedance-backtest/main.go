@@ -1,17 +1,20 @@
 // Command exceedance-backtest runs an expanding-window, no-leakage backtest of
-// the rainfall-driven exceedance model and scores it against the two baselines
+// the rainfall-driven exceedance model — the chance that E. coli or enterococci
+// exceed their cuts — and scores it against the two baselines
 // that set the bar: a per-site seasonal base rate, and the naive "did it
 // rain recently" rule.
 //
 //	exceedance-backtest -points 04700,04600,03600 -window 3 -threshold 500
 //	exceedance-backtest -all -limit 50
+//	exceedance-backtest -cache data/raw/sites
 //
 // For each sample in time order, the model is refitted on that site's strictly
 // earlier samples (the expanding window), the antecedent rainfall up to the
 // sample is used as the covariate, and the committed probability is scored
 // against the sample's own censoring-resolved outcome. The same eligible samples
 // score every method, so the comparison is apples-to-apples. The model averages
-// rain windows of 1 to -window days; each window is also scored on its own.
+// rain windows of 1 to -window days; each window is also scored on its own, as is
+// each bacterium.
 package main
 
 import (
@@ -36,12 +39,18 @@ import (
 // row is one sample reduced to what the backtest needs.
 type row struct {
 	t           time.Time
-	logValue    float64
-	censoring   bwq.Censoring
+	counts      []count   // one per cut
 	rain        []float64 // totals over 1..WindowDays days
 	rainOK      bool
-	exceeded    bool
+	exceeded    bool // either determinand
 	determinate bool
+}
+
+// count is one determinand's reading in a sample.
+type count struct {
+	obs                   exceedance.Observation
+	present               bool
+	exceeded, determinate bool
 }
 
 func main() {
@@ -51,6 +60,8 @@ func main() {
 	dist := flag.Float64("dist", 15, "rain-gauge search radius (km)")
 	window := flag.Int("window", 3, "longest rain window (days); the forecast averages windows of 1 to this many days")
 	threshold := flag.Float64("threshold", 500, "E. coli exceedance cut (count/100ml)")
+	entThreshold := flag.Float64("ent-threshold", 200, "enterococci exceedance cut (count/100ml)")
+	cacheDir := flag.String("cache", "", "read every site from this directory of cached pulls (data/raw/sites) instead of the network")
 	minTrain := flag.Int("min-train", 30, "minimum prior samples before a site starts scoring")
 	wetCut := flag.Float64("wet-cut", 5, "antecedent mm dividing the rain rule's wet/dry buckets")
 	flag.Parse()
@@ -64,19 +75,30 @@ func main() {
 	bw := bwq.New()
 	hy := hydro.New()
 
-	targets, err := resolveTargets(ctx, bw, *all, *limit, *pointsCSV)
+	var targets []bwq.SamplingPoint
+	var cached []forecast.Site
+	var err error
+	if *cacheDir != "" {
+		cached, err = siteload.CachedSites(*cacheDir, *window)
+		targets = make([]bwq.SamplingPoint, len(cached))
+	} else {
+		targets, err = resolveTargets(ctx, bw, *all, *limit, *pointsCSV)
+	}
 	if err != nil {
 		log.Fatalf("resolve targets: %v", err)
 	}
 	log.Printf("backtesting %d site(s)", len(targets))
+	cuts := forecast.Cuts(*threshold, *entThreshold)
 
 	// Sites are loaded one at a time, to go easy on the API, and scored in parallel.
 	scores := make([]siteScores, len(targets))
 	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
 	var wg sync.WaitGroup
 	for i, tgt := range targets {
-		site, err := siteload.Load(ctx, bw, hy, tgt.Notation, tgt.Lat, tgt.Long, tgt.Name, *dist, *window)
-		if err != nil {
+		var site forecast.Site
+		if cached != nil {
+			site = cached[i]
+		} else if site, err = siteload.Load(ctx, bw, hy, tgt.Notation, tgt.Lat, tgt.Long, tgt.Name, *dist, *window); err != nil {
 			log.Printf("skip %s: %v", tgt.Notation, err)
 			continue
 		}
@@ -84,7 +106,7 @@ func main() {
 		wg.Add(1)
 		go func() {
 			defer func() { <-slots; wg.Done() }()
-			scores[i] = backtestSite(site, *threshold, *minTrain, *wetCut)
+			scores[i] = backtestSite(site, cuts, *minTrain, *wetCut)
 			if n := len(scores[i].model); n > 0 {
 				log.Printf("  %-26s scored %d samples", trunc(site.Name, 26), n)
 			}
@@ -92,7 +114,7 @@ func main() {
 	}
 	wg.Wait()
 
-	pooled := siteScores{windows: make([][]forecast.Resolution, *window)}
+	pooled := newScores(*window, len(cuts))
 	nSites := 0
 	for _, s := range scores {
 		if len(s.model) == 0 {
@@ -105,11 +127,15 @@ func main() {
 		for k := range pooled.windows {
 			pooled.windows[k] = append(pooled.windows[k], s.windows[k]...)
 		}
+		for j := range cuts {
+			pooled.single[j] = append(pooled.single[j], s.single[j]...)
+			pooled.own[j] = append(pooled.own[j], s.own[j]...)
+		}
 	}
 	if nSites == 0 {
 		log.Fatal("no samples scored — try more sites or a lower -min-train")
 	}
-	report(*threshold, nSites, pooled)
+	report(cuts, nSites, pooled)
 }
 
 // siteScores holds the per-sample resolutions of every method over the identical
@@ -117,56 +143,82 @@ func main() {
 type siteScores struct {
 	model, base, rain []forecast.Resolution
 	windows           [][]forecast.Resolution // each rain window on its own
+	single            [][]forecast.Resolution // each determinand's forecast, against the same outcome
+	own               [][]forecast.Resolution // each determinand's forecast, against its own outcome
+}
+
+func newScores(windows, cuts int) siteScores {
+	return siteScores{
+		windows: make([][]forecast.Resolution, windows),
+		single:  make([][]forecast.Resolution, cuts),
+		own:     make([][]forecast.Resolution, cuts),
+	}
 }
 
 // backtestSite runs the expanding-window backtest for one site, returning the
 // per-sample resolutions for the model, its single-window members and the two
 // baselines.
-func backtestSite(site forecast.Site, threshold float64, minTrain int, wetCut float64) siteScores {
-	out := siteScores{windows: make([][]forecast.Resolution, site.WindowDays)}
+func backtestSite(site forecast.Site, cuts []forecast.Cut, minTrain int, wetCut float64) siteScores {
+	out := newScores(site.WindowDays, len(cuts))
 	ruleCol := min(2, site.WindowDays) - 1 // the rain rule reads the 2-day total
 	// Reduce samples to time-ordered rows with covariate and outcome.
 	rows := make([]row, 0, len(site.Samples))
 	for _, s := range site.Samples {
-		o, ok := exceedance.ObservationFromCount(s.EColi)
-		if !ok {
-			continue
+		counts := make([]count, len(cuts))
+		for j, c := range cuts {
+			counts[j].obs, counts[j].present = exceedance.ObservationFromCount(c.Count(s))
+			counts[j].exceeded, counts[j].determinate = forecast.Exceeded(c.Count(s), c.Threshold)
 		}
 		rain, rainOK := catchment.AntecedentTotals(site.Rain, s.Time, site.WindowDays)
-		exc, det := forecast.Exceeded(s.EColi, threshold)
+		exc, det := forecast.EitherExceeded(s, cuts)
 		rows = append(rows, row{
-			t: s.Time, logValue: o.LogValue, censoring: o.Censoring,
+			t: s.Time, counts: counts,
 			rain: rain, rainOK: rainOK,
 			exceeded: exc, determinate: det,
 		})
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].t.Before(rows[j].t) })
 
-	var train []exceedance.CovObservation
+	train := make([][]exceedance.CovObservation, len(cuts))
 	var detN, detExc, wetN, wetExc, dryN, dryExc int
 
 	for _, cur := range rows {
 		// Evaluate the target using only priors, before folding it in.
-		if cur.rainOK && cur.determinate && len(train) >= minTrain && detN > 0 {
-			fit := exceedance.FitAverage(train, site.WindowDays)
-			pModel := fit.ExceedanceProb(cur.rain, threshold)
+		if cur.rainOK && cur.determinate && smallest(train) >= minTrain && detN > 0 {
+			var pModel float64
+			pWindow := make([]float64, site.WindowDays)
+			for j, c := range cuts {
+				fit := exceedance.FitAverage(train[j], site.WindowDays)
+				p := fit.ExceedanceProb(cur.rain, c.Threshold)
+				pModel = forecast.EitherProb(pModel, p)
+				for k, r := range fit {
+					pWindow[k] = forecast.EitherProb(pWindow[k], r.ExceedanceProb([]float64{exceedance.RainEffect(cur.rain[k])}, c.Threshold))
+				}
+				out.single[j] = append(out.single[j], resolution(p, cur.exceeded))
+				if cur.counts[j].determinate {
+					out.own[j] = append(out.own[j], resolution(p, cur.counts[j].exceeded))
+				}
+			}
 			pBase := float64(detExc) / float64(detN)
 			pRain := rainRuleProb(cur.rain[ruleCol], wetCut, wetN, wetExc, dryN, dryExc, pBase)
 
 			out.model = append(out.model, resolution(pModel, cur.exceeded))
 			out.base = append(out.base, resolution(pBase, cur.exceeded))
 			out.rain = append(out.rain, resolution(pRain, cur.exceeded))
-			for k, r := range fit {
-				p := r.ExceedanceProb([]float64{exceedance.RainEffect(cur.rain[k])}, threshold)
+			for k, p := range pWindow {
 				out.windows[k] = append(out.windows[k], resolution(p, cur.exceeded))
 			}
 		}
 
 		// Fold the sample into the priors for subsequent targets.
 		if cur.rainOK {
-			train = append(train, exceedance.CovObservation{
-				LogValue: cur.logValue, Censoring: cur.censoring, Covars: cur.rain,
-			})
+			for j, c := range cur.counts {
+				if c.present {
+					train[j] = append(train[j], exceedance.CovObservation{
+						LogValue: c.obs.LogValue, Censoring: c.obs.Censoring, Covars: cur.rain,
+					})
+				}
+			}
 		}
 		if cur.rainOK && cur.determinate {
 			detN++
@@ -187,6 +239,15 @@ func backtestSite(site forecast.Site, threshold float64, minTrain int, wetCut fl
 		}
 	}
 	return out
+}
+
+// smallest is the size of the smallest training set.
+func smallest(train [][]exceedance.CovObservation) int {
+	n := len(train[0])
+	for _, t := range train[1:] {
+		n = min(n, len(t))
+	}
+	return n
 }
 
 // rainRuleProb is the "did it rain" heuristic as a probability: the prior
@@ -214,21 +275,31 @@ func resolution(p float64, exceeded bool) forecast.Resolution {
 	}
 }
 
-func report(threshold float64, nSites int, s siteScores) {
+func report(cuts []forecast.Cut, nSites int, s siteScores) {
 	sm := forecast.Aggregate(s.model)
 	sb := forecast.Aggregate(s.base)
 	sr := forecast.Aggregate(s.rain)
 
-	fmt.Printf("\nExpanding-window backtest — %d sites, %d samples, %.1f%% exceeded E.coli %.0f\n",
-		nSites, sm.N, 100*sm.BaseRate, threshold)
-	fmt.Printf("\n  %-12s %8s %9s\n", "method", "Brier", "logloss")
-	fmt.Printf("  %-12s %8.4f %9.4f\n", "rain-model", sm.MeanBrier, sm.MeanLogLoss)
+	fmt.Printf("\nExpanding-window backtest — %d sites, %d samples, %.1f%% exceeded E.coli %.0f or enterococci %.0f\n",
+		nSites, sm.N, 100*sm.BaseRate, cuts[0].Threshold, cuts[1].Threshold)
+	fmt.Printf("\n  %-16s %8s %9s\n", "method", "Brier", "logloss")
+	fmt.Printf("  %-16s %8.4f %9.4f\n", "rain-model", sm.MeanBrier, sm.MeanLogLoss)
 	for k, rs := range s.windows {
 		sw := forecast.Aggregate(rs)
-		fmt.Printf("  %-12s %8.4f %9.4f\n", fmt.Sprintf("%d-day only", k+1), sw.MeanBrier, sw.MeanLogLoss)
+		fmt.Printf("  %-16s %8.4f %9.4f\n", fmt.Sprintf("%d-day only", k+1), sw.MeanBrier, sw.MeanLogLoss)
 	}
-	fmt.Printf("  %-12s %8.4f %9.4f\n", "base-rate", sb.MeanBrier, sb.MeanLogLoss)
-	fmt.Printf("  %-12s %8.4f %9.4f\n", "rain-rule", sr.MeanBrier, sr.MeanLogLoss)
+	for j, c := range cuts {
+		sj := forecast.Aggregate(s.single[j])
+		fmt.Printf("  %-16s %8.4f %9.4f\n", c.Determinand+" only", sj.MeanBrier, sj.MeanLogLoss)
+	}
+	fmt.Printf("  %-16s %8.4f %9.4f\n", "base-rate", sb.MeanBrier, sb.MeanLogLoss)
+	fmt.Printf("  %-16s %8.4f %9.4f\n", "rain-rule", sr.MeanBrier, sr.MeanLogLoss)
+
+	fmt.Println("\n  Each bacterium's forecast against its own exceedances:")
+	for j, c := range cuts {
+		so := forecast.Aggregate(s.own[j])
+		fmt.Printf("  %-16s %8.4f %9.4f  (n=%d, %.1f%% exceeded)\n", c.Determinand, so.MeanBrier, so.MeanLogLoss, so.N, 100*so.BaseRate)
+	}
 
 	fmt.Printf("\n  Brier skill of rain-model vs base-rate: %+.3f\n", skill(sm.MeanBrier, sb.MeanBrier))
 	fmt.Printf("  Brier skill of rain-model vs rain-rule: %+.3f\n", skill(sm.MeanBrier, sr.MeanBrier))

@@ -4,7 +4,8 @@ A calibrated forecaster for bathing-water pollution exceedances at the ~451
 designated bathing waters of England, built on Environment Agency open data and
 the [stochadex](https://github.com/umbralcalc/stochadex) simulation engine. For
 each site it estimates the probability that the next routine in-season sample will
-exceed an *E. coli* cut-off of 500 per 100 ml, commits that probability before the
+exceed a cut-off for either bacterium the EA counts — 500 *E. coli* or 200
+intestinal enterococci per 100 ml — commits that probability before the
 sample is taken, and scores itself openly against the right baselines — including
 the EA's own operational forecast.
 
@@ -14,13 +15,13 @@ trust, for every designated site, with the honest result stated up front.
 ## The honest headline
 
 1. **The per-site forecast is at its attainable skill ceiling.** Exceedances are
-   rare (~2–3% of samples) and the truth is observed only weekly and heavily
+   rare (~5% of samples, ~2% for *E. coli* alone) and the truth is observed only weekly and heavily
    censored, so the predictable signal is small and mostly captured by one
    covariate — recent rainfall. A cross-validated "fair oracle" shows
    the apparent gap to a perfect-hindsight model is mostly *unattainable
    over-fitting*; more covariates, recency weighting and coefficient pooling each
    recover little or nothing. What does help is not committing to one rain window:
-   averaging the 1, 2 and 3-day models improves log-loss by about 3%.
+   averaging the 1, 2 and 3-day models improves *E. coli* log-loss by about 3%.
 2. **One thing genuinely adds out-of-sample skill: a shared regional anomaly,
    inferred by sequential Monte Carlo.** Knowing how the rest of the coast is doing
    *this week* — information a per-site model cannot see — improves a held-out
@@ -36,6 +37,13 @@ classification itself uses):
 log c = baseline + season(day-of-year) + β·f(antecedent-rain)  (+ λ·regional-anomaly)
 P(exceed) = P(log c > log threshold)
 ```
+
+*E. coli* and enterococci each get their own fit of this model. The chance that
+either exceeds is the **larger of the two probabilities** (`forecast.EitherProb`):
+they rise together so closely that this scored better than any allowance for
+independence between them, both on seasons to 2020, where it was chosen, and on
+2021–2026. Where nearly every enterococci count is below the detection limit there
+is no usable fit, and the *E. coli* forecast stands alone.
 
 The forecast is the plain average of three such models per site, which use the rain
 over the last 1, 2 and 3 complete rain days (`exceedance.FitAverage`). Sites really
@@ -79,6 +87,8 @@ taken. Site counts differ by analysis and are given in the table.
 
 | finding | result |
 |---|---|
+| **Either bacterium** (448 sites, 84,570 samples) | 4.9% exceeded; backtest log-loss **0.165** vs base-rate 0.194 vs "did it rain" 0.209. The *E. coli* forecast alone scores 0.178 on the same outcomes |
+| **Calibration, either bacterium** | forecasts under 20% averaged 4.0% and 4.0% exceeded; 20–40%: 27% and 27%; 60–80%: 68% and 59% |
 | **Censoring matters, invisibly** (437 sites) | ignoring it (~61% censored) barely moves Brier but worsens **log-loss +21.8%** |
 | **Beats the naive baselines** (448 sites) | backtest log-loss **0.083** vs base-rate 0.111 vs "did it rain" 0.120 |
 | **Averaging rain windows** (448 sites) | log-loss **0.0832** vs 0.0875, 0.0847 and 0.0849 for the 1, 2 and 3-day windows alone, on the same 84,571 samples |
@@ -87,9 +97,14 @@ taken. Site counts differ by analysis and are given in the table.
 | **Skill ceiling** (138 sites) | a cross-validated fair oracle scores *worse than climatology* — ~215% of the apparent gap is over-fitting; the model already sits at the attainable frontier |
 | **Regional anomaly (SMC)** (up to 220 sites) | over **48,780 leave-one-out forecasts**, conditioning on the inferred anomaly improves log-loss **−3.1%** |
 
+The first two rows cover both bacteria; the rest are *E. coli* only. On its
+own exceedances (4.3% of samples) the enterococci fit has a log-loss of 0.150.
+
 The EA comparison was run before rain's effect was made to level off. Rerun on three
 EA-forecast sites (704 samples), that change left it level: log-loss 0.113 before and
-after, against 0.190 for the EA flag.
+after, against 0.190 for the EA flag. Counting
+either bacterium at the same sites and samples, it is 0.147 against 0.254, and 21 of 32
+exceedances landed on `normal` days.
 
 Earlier versions of these results used the rainfall total dated with the sample's own
 day, most of which falls after the sample, and included readings from a faulty gauge.
@@ -120,6 +135,10 @@ Then review the change in the blog's repository and publish it from there. The
 export refuses to replace the file if it has lost more than 10% of its sites, as
 happens when a run is throttled. `make data-refresh` forces a full refetch;
 `make help` lists every target.
+
+The file holds each site's *E. coli* fit (`fits`) and, where usable, its enterococci
+fit (`entFits`), with their cuts in `threshold` and `entThreshold`. The post takes
+the larger of the two probabilities itself.
 
 The post states the rain windows (the last 1, 2 and 3 complete 09:00–09:00 rain days
 before the sample) and averages the three fits itself, so edit it as well if the
@@ -152,6 +171,7 @@ Every analysis command takes `-points a,b,c` or `-all -limit N`:
 go run ./cmd/fit-site        -point 04700   # fit one site, print the model
 go run ./cmd/explain         -point 04700   # decompose a forecast (Shapley)
 go run ./cmd/exceedance-backtest -all       # expanding-window backtest vs baselines
+go run ./cmd/exceedance-backtest -cache data/raw/sites  # the same, from the cache
 go run ./cmd/vs-ea-prediction    -all       # head-to-head vs the EA flag
 go run ./cmd/calibration                    # where it over-predicts, and why (uses the cache)
 go run ./cmd/censoring-ablation  -all       # cost of ignoring censoring
@@ -161,7 +181,7 @@ go run ./cmd/anomaly-smc         -all       # the cross-site SMC result
 ```
 
 The proof-of-commit loop (`forecast` → `resolve`) commits each site's `P(exceed)`
-to `data/predictions/` before the sample and settles it after, with no-leakage
+for either bacterium, and each one's own, to `data/predictions/` before the sample and settles it after, with no-leakage
 checks; pass `-as-of` a past date to exercise it on history.
 
 ## Repo structure
@@ -189,10 +209,12 @@ SOURCES.md  README.md
 
 Sampling-limited — skill is capped by weekly, censored, rare-event observation,
 and the model over-predicts in its rare high-probability forecasts. The usable
-record starts in 2012: earlier samples have no *E. coli* count. A single determinand
-and threshold (*E. coli* > 500) so far; that threshold is a working single-sample
-cut-off, not a statutory limit, since the legal standards are percentiles over many
-samples and differ for inland waters (see [SOURCES.md](SOURCES.md)). The anomaly is inferred with
+record starts in 2012: earlier samples have no *E. coli* count. The cuts (*E. coli* > 500, enterococci > 200) are
+working single-sample cut-offs, not statutory limits, since the legal standards are
+percentiles over many samples and differ for inland waters (see
+[SOURCES.md](SOURCES.md)). Only the forecast, backtest, calibration, EA comparison and
+export cover both bacteria; the other analyses (censoring, pooling, skill ceiling,
+regional anomaly) are still *E. coli* only. The anomaly is inferred with
 fixed, lightly-calibrated process parameters. Proof-of-commit is demonstrated
 retrospectively rather than from a live accumulating ledger.
 

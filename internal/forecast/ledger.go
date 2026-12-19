@@ -45,6 +45,11 @@ func ReadCommit(path string) (Commit, error) {
 	if err := json.Unmarshal(b, &c); err != nil {
 		return Commit{}, fmt.Errorf("forecast: parsing %s: %w", path, err)
 	}
+	for _, p := range c.Predictions {
+		if len(p.Components) == 0 {
+			return Commit{}, fmt.Errorf("forecast: %s: site %s has no components (written before enterococci were added?)", path, p.Point)
+		}
+	}
 	return c, nil
 }
 

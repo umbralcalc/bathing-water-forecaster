@@ -31,19 +31,25 @@ type ModelParams struct { // one per rain window
 	Sigma float64   `json:"sigma"`
 }
 
+// Component is the forecast for one determinand within a Prediction.
+type Component struct {
+	Determinand string        `json:"determinand"`
+	Threshold   float64       `json:"threshold"`
+	PExceed     float64       `json:"pExceed"`
+	TrainN      int           `json:"trainN"`
+	Models      []ModelParams `json:"models"` // one per window; PExceed is their mean
+}
+
 // Prediction is one committed forecast for the next weekly sample at a site.
 type Prediction struct {
-	Point            string        `json:"point"`
-	Name             string        `json:"name"`
-	CommitTime       time.Time     `json:"commitTime"`
-	Determinand      string        `json:"determinand"`
-	Threshold        float64       `json:"threshold"`
-	PExceed          float64       `json:"pExceed"`
-	WindowDays       int           `json:"windowDays"`
-	AntecedentRainMM []float64     `json:"antecedentRainMM"` // totals over 1..WindowDays days
-	Gauge            string        `json:"gauge"`
-	TrainN           int           `json:"trainN"`
-	Models           []ModelParams `json:"models"` // one per window; PExceed is their mean
+	Point            string      `json:"point"`
+	Name             string      `json:"name"`
+	CommitTime       time.Time   `json:"commitTime"`
+	PExceed          float64     `json:"pExceed"` // P(any component exceeds); see EitherProb
+	WindowDays       int         `json:"windowDays"`
+	AntecedentRainMM []float64   `json:"antecedentRainMM"` // totals over 1..WindowDays days
+	Gauge            string      `json:"gauge"`
+	Components       []Component `json:"components"`
 }
 
 // Commit is a full forecasting run: every site's commitment for one region at one
@@ -79,17 +85,26 @@ type Site struct {
 	WindowDays int             // longest antecedent-rain window
 }
 
-// TrainingSet builds censored observations from samples taken strictly before
+// Cuts returns the cuts the prediction was made against, one per component.
+func (p Prediction) Cuts() []Cut {
+	cuts := make([]Cut, len(p.Components))
+	for i, c := range p.Components {
+		cuts[i] = Cut{c.Determinand, c.Threshold}
+	}
+	return cuts
+}
+
+// TrainingSet builds one determinand's censored observations from samples taken strictly before
 // cutoff that have full antecedent-rainfall coverage — the leakage-free training
 // data for a commitment at cutoff. The covariates are the rain totals over each
 // window of 1 to WindowDays days, as exceedance.FitAverage expects.
-func (s Site) TrainingSet(cutoff time.Time) []exceedance.CovObservation {
+func (s Site) TrainingSet(cutoff time.Time, cut Cut) []exceedance.CovObservation {
 	var obs []exceedance.CovObservation
 	for _, sm := range s.Samples {
 		if !sm.Time.Before(cutoff) {
 			continue
 		}
-		o, ok := exceedance.ObservationFromCount(sm.EColi)
+		o, ok := exceedance.ObservationFromCount(cut.Count(sm))
 		if !ok {
 			continue
 		}
@@ -125,12 +140,18 @@ func (s Site) NextSampleAfter(t time.Time) (bwq.Sample, bool) {
 	return bwq.Sample{}, false
 }
 
+// Reading is one determinand's lab count in a settled sample.
+type Reading struct {
+	Determinand string  `json:"determinand"`
+	Count       float64 `json:"count"`
+	Censoring   string  `json:"censoring"`
+}
+
 // Resolution settles one commitment against the sample that followed it.
 type Resolution struct {
 	Prediction Prediction `json:"prediction"`
 	SampleTime time.Time  `json:"sampleTime"`
-	Count      float64    `json:"count"`
-	Censoring  string     `json:"censoring"`
+	Readings   []Reading  `json:"readings"`
 	Exceeded   bool       `json:"exceeded"`
 	Brier      float64    `json:"brier"`
 	LogLoss    float64    `json:"logLoss"`
@@ -172,16 +193,20 @@ func Resolve(p Prediction, s Site) (Resolution, bool) {
 	if !found {
 		return Resolution{}, false
 	}
-	exceeded, determinate := Exceeded(sample.EColi, p.Threshold)
+	exceeded, determinate := EitherExceeded(sample, p.Cuts())
 	if !determinate {
 		return Resolution{}, false
+	}
+	readings := make([]Reading, len(p.Components))
+	for i, c := range p.Cuts() {
+		count := c.Count(sample)
+		readings[i] = Reading{c.Determinand, count.Value, count.Censoring.String()}
 	}
 	y := boolToFloat(exceeded)
 	return Resolution{
 		Prediction: p,
 		SampleTime: sample.Time,
-		Count:      sample.EColi.Value,
-		Censoring:  sample.EColi.Censoring.String(),
+		Readings:   readings,
 		Exceeded:   exceeded,
 		Brier:      (p.PExceed - y) * (p.PExceed - y),
 		LogLoss:    logLoss(p.PExceed, exceeded),

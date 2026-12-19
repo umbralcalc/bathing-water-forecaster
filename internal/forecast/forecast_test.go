@@ -37,6 +37,9 @@ func TestExceededHonoursCensoring(t *testing.T) {
 	}
 }
 
+// both is a prediction's components under the default cuts.
+var both = []Component{{Determinand: EColi, Threshold: 500}, {Determinand: Enterococci, Threshold: 200}}
+
 func at(s string) time.Time {
 	tm, _ := time.Parse("2006-01-02", s)
 	return tm
@@ -46,12 +49,12 @@ func TestResolveNoLeakageAndMatch(t *testing.T) {
 	site := Site{
 		Point: "04700",
 		Samples: []bwq.Sample{
-			{SamplePoint: "04700", Time: at("2025-06-25"), EColi: count(50, bwq.Actual)},  // before commit
-			{SamplePoint: "04700", Time: at("2025-07-03"), EColi: count(900, bwq.Actual)}, // first after commit
-			{SamplePoint: "04700", Time: at("2025-07-10"), EColi: count(20, bwq.LessThan)},
+			{SamplePoint: "04700", Time: at("2025-06-25"), EColi: count(50, bwq.Actual), Enterococci: count(10, bwq.LessThan)},  // before commit
+			{SamplePoint: "04700", Time: at("2025-07-03"), EColi: count(900, bwq.Actual), Enterococci: count(10, bwq.LessThan)}, // first after commit
+			{SamplePoint: "04700", Time: at("2025-07-10"), EColi: count(20, bwq.LessThan), Enterococci: count(10, bwq.LessThan)},
 		},
 	}
-	p := Prediction{Point: "04700", CommitTime: at("2025-07-01"), Threshold: 500, PExceed: 0.8}
+	p := Prediction{Point: "04700", CommitTime: at("2025-07-01"), Components: both, PExceed: 0.8}
 
 	res, ok := Resolve(p, site)
 	if !ok {
@@ -71,16 +74,16 @@ func TestResolveNoLeakageAndMatch(t *testing.T) {
 }
 
 func TestResolveSkipsWhenNoLaterSample(t *testing.T) {
-	site := Site{Samples: []bwq.Sample{{Time: at("2025-06-25"), EColi: count(50, bwq.Actual)}}}
-	p := Prediction{CommitTime: at("2025-07-01"), Threshold: 500}
+	site := Site{Samples: []bwq.Sample{{Time: at("2025-06-25"), EColi: count(50, bwq.Actual), Enterococci: count(10, bwq.LessThan)}}}
+	p := Prediction{CommitTime: at("2025-07-01"), Components: both}
 	if _, ok := Resolve(p, site); ok {
 		t.Error("expected no resolution when every sample precedes the commit")
 	}
 }
 
 func TestResolveSkipsIndeterminateCensoring(t *testing.T) {
-	site := Site{Samples: []bwq.Sample{{Time: at("2025-07-03"), EColi: count(600, bwq.LessThan)}}}
-	p := Prediction{CommitTime: at("2025-07-01"), Threshold: 500}
+	site := Site{Samples: []bwq.Sample{{Time: at("2025-07-03"), EColi: count(600, bwq.LessThan), Enterococci: count(10, bwq.LessThan)}}}
+	p := Prediction{CommitTime: at("2025-07-01"), Components: both}
 	if _, ok := Resolve(p, site); ok {
 		t.Error("expected no resolution for censoring-indeterminate outcome")
 	}
@@ -147,7 +150,7 @@ func TestTrainingSetRespectsCutoffAndCoverage(t *testing.T) {
 			{Date: at("2025-06-19"), Value: 3.0, Valid: true},
 		},
 	}
-	obs := site.TrainingSet(at("2025-07-01"))
+	obs := site.TrainingSet(at("2025-07-01"), Cuts(500, 200)[0])
 	if len(obs) != 1 {
 		t.Fatalf("expected 1 training obs (cutoff + coverage filtering), got %d", len(obs))
 	}

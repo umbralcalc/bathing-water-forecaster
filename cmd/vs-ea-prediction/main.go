@@ -31,9 +31,8 @@ import (
 
 type row struct {
 	t           time.Time
-	logValue    float64
-	censoring   bwq.Censoring
-	rain        []float64 // totals over 1..WindowDays days
+	obs         []exceedance.Observation // one per cut
+	rain        []float64                // totals over 1..WindowDays days
 	rainOK      bool
 	exceeded    bool
 	determinate bool
@@ -51,6 +50,7 @@ func main() {
 	dist := flag.Float64("dist", 15, "rain-gauge search radius (km)")
 	window := flag.Int("window", 3, "longest rain window (days); the forecast averages windows of 1 to this many days")
 	threshold := flag.Float64("threshold", 500, "E. coli exceedance cut (count/100ml)")
+	entThreshold := flag.Float64("ent-threshold", 200, "enterococci exceedance cut (count/100ml)")
 	minTrain := flag.Int("min-train", 30, "minimum prior samples before a site starts scoring")
 	flag.Parse()
 	if *window < 1 {
@@ -69,6 +69,7 @@ func main() {
 	}
 	log.Printf("comparing %d site(s) against the EA flag", len(targets))
 
+	cuts := forecast.Cuts(*threshold, *entThreshold)
 	var model, ea, base []forecast.Resolution
 	var ctg contingency
 	sitesWithEA := 0
@@ -91,7 +92,7 @@ func main() {
 		}
 		sitesWithEA++
 
-		m, e, b := compareSite(site, flagByDay, *threshold, *minTrain, &ctg)
+		m, e, b := compareSite(site, flagByDay, cuts, *minTrain, &ctg)
 		model = append(model, m...)
 		ea = append(ea, e...)
 		base = append(base, b...)
@@ -101,7 +102,7 @@ func main() {
 	if len(model) == 0 {
 		log.Fatal("no samples matched an EA flag — try sites with active PRF forecasts")
 	}
-	report(*threshold, sitesWithEA, model, ea, base, ctg)
+	report(cuts, sitesWithEA, model, ea, base, ctg)
 }
 
 // flagIndex maps each forecast day to the EA flag published latest for that day,
@@ -132,18 +133,23 @@ func flagIndex(preds []bwq.RiskPrediction) (map[string]bwq.RiskLevel, int) {
 	return out, increased
 }
 
-func compareSite(site forecast.Site, flagByDay map[string]bwq.RiskLevel, threshold float64, minTrain int, ctg *contingency) (model, ea, base []forecast.Resolution) {
+func compareSite(site forecast.Site, flagByDay map[string]bwq.RiskLevel, cuts []forecast.Cut, minTrain int, ctg *contingency) (model, ea, base []forecast.Resolution) {
 	rows := make([]row, 0, len(site.Samples))
 	for _, s := range site.Samples {
-		o, ok := exceedance.ObservationFromCount(s.EColi)
-		if !ok {
+		obs := make([]exceedance.Observation, len(cuts))
+		complete := true
+		for j, c := range cuts {
+			o, ok := exceedance.ObservationFromCount(c.Count(s))
+			obs[j], complete = o, complete && ok
+		}
+		if !complete {
 			continue
 		}
 		rain, rainOK := catchment.AntecedentTotals(site.Rain, s.Time, site.WindowDays)
-		exc, det := forecast.Exceeded(s.EColi, threshold)
+		exc, det := forecast.EitherExceeded(s, cuts)
 		lvl, present := flagByDay[s.Time.Format("2006-01-02")]
 		rows = append(rows, row{
-			t: s.Time, logValue: o.LogValue, censoring: o.Censoring,
+			t: s.Time, obs: obs,
 			rain: rain, rainOK: rainOK,
 			exceeded: exc, determinate: det,
 			eaLevel: lvl, eaPresent: present && lvl != bwq.RiskUnknown,
@@ -151,14 +157,17 @@ func compareSite(site forecast.Site, flagByDay map[string]bwq.RiskLevel, thresho
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].t.Before(rows[j].t) })
 
-	var train []exceedance.CovObservation
+	train := make([][]exceedance.CovObservation, len(cuts))
 	var detN, detExc, incN, incExc, normN, normExc int
 
 	for _, cur := range rows {
-		eligible := cur.determinate && cur.rainOK && cur.eaPresent && len(train) >= minTrain && detN > 0
+		eligible := cur.determinate && cur.rainOK && cur.eaPresent && len(train[0]) >= minTrain && detN > 0
 		if eligible {
-			fit := exceedance.FitAverage(train, site.WindowDays)
-			pModel := fit.ExceedanceProb(cur.rain, threshold)
+			var pModel float64
+			for j, c := range cuts {
+				fit := exceedance.FitAverage(train[j], site.WindowDays)
+				pModel = forecast.EitherProb(pModel, fit.ExceedanceProb(cur.rain, c.Threshold))
+			}
 			pBase := float64(detExc) / float64(detN)
 			pEA := eaCalibratedProb(cur.eaLevel, incN, incExc, normN, normExc, pBase)
 
@@ -181,7 +190,9 @@ func compareSite(site forecast.Site, flagByDay map[string]bwq.RiskLevel, thresho
 
 		// Fold the sample into the expanding priors.
 		if cur.rainOK {
-			train = append(train, exceedance.CovObservation{LogValue: cur.logValue, Censoring: cur.censoring, Covars: cur.rain})
+			for j, o := range cur.obs {
+				train[j] = append(train[j], exceedance.CovObservation{LogValue: o.LogValue, Censoring: o.Censoring, Covars: cur.rain})
+			}
 		}
 		if cur.determinate && cur.rainOK && cur.eaPresent {
 			detN++
@@ -226,13 +237,13 @@ func resolution(p float64, exceeded bool) forecast.Resolution {
 	}
 }
 
-func report(threshold float64, sites int, model, ea, base []forecast.Resolution, ctg contingency) {
+func report(cuts []forecast.Cut, sites int, model, ea, base []forecast.Resolution, ctg contingency) {
 	sm := forecast.Aggregate(model)
 	se := forecast.Aggregate(ea)
 	sb := forecast.Aggregate(base)
 
-	fmt.Printf("\nHead-to-head vs EA RiskPrediction — %d EA-forecast sites, %d matched samples, %.1f%% exceeded E.coli %.0f\n",
-		sites, sm.N, 100*sm.BaseRate, threshold)
+	fmt.Printf("\nHead-to-head vs EA RiskPrediction — %d EA-forecast sites, %d matched samples, %.1f%% exceeded E.coli %.0f or enterococci %.0f\n",
+		sites, sm.N, 100*sm.BaseRate, cuts[0].Threshold, cuts[1].Threshold)
 
 	fmt.Println("\n  EA flag discrimination (raw):")
 	fmt.Printf("    when EA said 'increased': %s exceeded\n", rate(ctg.incExc, ctg.incN))

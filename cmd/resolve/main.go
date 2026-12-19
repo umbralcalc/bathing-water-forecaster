@@ -5,7 +5,7 @@
 //	resolve -ledger data/predictions/2025-07-01_northumberland.json
 //
 // For each committed site it finds the first sample taken strictly after the
-// commit time, records whether it exceeded the threshold (respecting censoring),
+// commit time, records whether either bacterium exceeded its cut (respecting censoring),
 // and writes a resolved ledger with Brier/log-loss, Brier skill score and a
 // reliability curve. Sites with no later sample yet, or a censoring-indeterminate
 // outcome, are reported as skipped rather than silently dropped.
@@ -16,6 +16,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/umbralcalc/bathing-water-forecaster/internal/bwq"
@@ -94,9 +95,13 @@ func report(commit forecast.Commit, r forecast.ResolvedLedger) {
 		if res.Exceeded {
 			mark = "EXCEEDED"
 		}
-		fmt.Printf("  %s  %-26s  forecast %5.1f%%  →  %s%-6.0f  %s\n",
+		var counts []string
+		for _, c := range res.Readings {
+			counts = append(counts, fmt.Sprintf("%s %s%-6.0f", c.Determinand, c.Censoring, c.Count))
+		}
+		fmt.Printf("  %s  %-26s  forecast %5.1f%%  →  %s  %s\n",
 			res.SampleTime.Format("2006-01-02"), trunc(res.Prediction.Name, 26),
-			100*res.Prediction.PExceed, res.Censoring, res.Count, mark)
+			100*res.Prediction.PExceed, strings.Join(counts, "  "), mark)
 	}
 
 	s := r.Score

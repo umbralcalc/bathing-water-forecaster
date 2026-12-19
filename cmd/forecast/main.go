@@ -1,5 +1,6 @@
 // Command forecast commits a calibrated P(exceedance) for every site in a region
-// before its next weekly sample, writing an immutable ledger to data/predictions/.
+// before its next weekly sample: the probability that E. coli or enterococci
+// exceed their cuts, with each one's own forecast recorded too. It writes an immutable ledger to data/predictions/.
 //
 //	forecast -region northumberland -points 04700,04800,04600 -as-of 2025-07-01
 //
@@ -34,6 +35,7 @@ func main() {
 	dist := flag.Float64("dist", 15, "rain-gauge search radius (km)")
 	window := flag.Int("window", 3, "longest rain window (days); the forecast averages windows of 1 to this many days")
 	threshold := flag.Float64("threshold", 500, "E. coli exceedance cut (count/100ml)")
+	entThreshold := flag.Float64("ent-threshold", 200, "enterococci exceedance cut (count/100ml)")
 	dir := flag.String("dir", "data/predictions", "ledger output directory")
 	flag.Parse()
 	if *window < 1 {
@@ -70,41 +72,34 @@ func main() {
 		}
 		point := tgt.Notation
 
-		// Leakage-free training: samples and covariates strictly before commit.
-		train := site.TrainingSet(commitTime)
-		if len(train) < 20 {
-			log.Printf("skip %s (%s): only %d training samples before %s",
-				point, site.Name, len(train), commitTime.Format("2006-01-02"))
-			continue
-		}
 		rain, ok := site.AntecedentAsOf(commitTime)
 		if !ok {
 			log.Printf("skip %s (%s): no rainfall coverage for the commit window", point, site.Name)
 			continue
 		}
 
-		fit := exceedance.FitAverage(train, *window)
-		p := fit.ExceedanceProb(rain, *threshold)
-		models := make([]forecast.ModelParams, len(fit))
-		for k, r := range fit {
-			models[k] = forecast.ModelParams{Beta: r.Beta, Sigma: r.Sigma}
+		components, fewest := fitComponents(site, commitTime, rain, forecast.Cuts(*threshold, *entThreshold))
+		if fewest < 20 {
+			log.Printf("skip %s (%s): only %d training samples before %s",
+				point, site.Name, fewest, commitTime.Format("2006-01-02"))
+			continue
 		}
+		ec, ent := components[0], components[1]
+		p := forecast.EitherProb(ec.PExceed, ent.PExceed)
 
 		commit.Predictions = append(commit.Predictions, forecast.Prediction{
 			Point:            point,
 			Name:             site.Name,
 			CommitTime:       commitTime,
-			Determinand:      "E.coli",
-			Threshold:        *threshold,
 			PExceed:          p,
 			WindowDays:       *window,
 			AntecedentRainMM: rain,
 			Gauge:            site.Gauge,
-			TrainN:           len(train),
-			Models:           models,
+			Components:       components,
 		})
-		fmt.Printf("  %s  %-28s  %d-day rain %5.1fmm  P(>%.0f) = %5.1f%%  (n=%d)\n",
-			point, trunc(site.Name, 28), *window, rain[len(rain)-1], *threshold, 100*p, len(train))
+		fmt.Printf("  %s  %-28s  %d-day rain %5.1fmm  P(either) = %5.1f%%  (E.coli>%.0f %5.1f%%, enterococci>%.0f %5.1f%%, n=%d)\n",
+			point, trunc(site.Name, 28), *window, rain[len(rain)-1], 100*p,
+			ec.Threshold, 100*ec.PExceed, ent.Threshold, 100*ent.PExceed, ec.TrainN)
 	}
 
 	if len(commit.Predictions) == 0 {
@@ -116,6 +111,34 @@ func main() {
 	}
 	fmt.Printf("\nCommitted %d sites for %s at %s\n  → %s\n",
 		len(commit.Predictions), *region, commitTime.Format("2006-01-02"), path)
+}
+
+// fitComponents fits and forecasts each determinand from samples and covariates
+// strictly before the commit time, so there is no leakage. fewest is the smallest
+// training set; below two samples nothing is fitted.
+func fitComponents(site forecast.Site, commitTime time.Time, rain []float64, cuts []forecast.Cut) (out []forecast.Component, fewest int) {
+	for i, cut := range cuts {
+		train := site.TrainingSet(commitTime, cut)
+		if i == 0 || len(train) < fewest {
+			fewest = len(train)
+		}
+		if len(train) < 2 {
+			return nil, fewest
+		}
+		fit := exceedance.FitAverage(train, site.WindowDays)
+		models := make([]forecast.ModelParams, len(fit))
+		for k, r := range fit {
+			models[k] = forecast.ModelParams{Beta: r.Beta, Sigma: r.Sigma}
+		}
+		out = append(out, forecast.Component{
+			Determinand: cut.Determinand,
+			Threshold:   cut.Threshold,
+			PExceed:     fit.ExceedanceProb(rain, cut.Threshold),
+			TrainN:      len(train),
+			Models:      models,
+		})
+	}
+	return out, fewest
 }
 
 // resolveTargets produces the sites to forecast: every designated site (with

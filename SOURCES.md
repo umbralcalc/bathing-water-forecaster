@@ -105,9 +105,9 @@ in cfu/100 ml:
 | Inland | Intestinal enterococci | 200 | 400 | 330 |
 
 These are **percentile standards over a set of samples, not single-sample limits**.
-The project's *E. coli* > 500 cut (the `-threshold` default) is a working
-single-sample cut-off. It borrows the coastal Good/Sufficient value and is applied
-to every site, inland ones included.
+The project's *E. coli* > 500 and enterococci > 200 cuts (the `-threshold` and
+`-ent-threshold` defaults) are working single-sample cut-offs. They borrow the
+coastal Good values and are applied to every site, inland ones included.
 
 ### Annual ComplianceAssessment — TWO cubes, two regimes (verified) ✅
 
