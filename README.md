@@ -95,6 +95,20 @@ The post states the 2-day rainfall window (the last two 09:00–09:00 rain days
 complete before the sample) and the form of the model itself, so
 edit it as well if either of those changes.
 
+### Rainfall plots
+
+The post's two interactive rainfall plots are generated here as well:
+
+```bash
+make plots   # reads the cache that `make data` fills; no network
+```
+
+This writes `embeds/rainfall-by-month.md` (quartiles of rainfall by calendar month)
+and `embeds/rain-lag-by-site.md` (each site's rank correlation with rain on each of
+the 14 days before sampling), with the same rainfall filters as the model. Each file
+is one HTML block: paste it over the matching block in the post. The page code is in
+`cmd/export-plots/templates/`; edit it there, not in `embeds/`.
+
 ## Using it
 
 ```bash
@@ -133,6 +147,7 @@ internal/
   compose/           stochadex partition composition (incl. the OU anomaly)
   anomaly/           particle filter for the shared regional factor
   siteload/          site assembly + on-disk cache
+embeds/              generated plots to paste into the blog post (`make plots`)
 data/
   raw/               cached pulls (gitignored)
   predictions/       committed forecasts (the proof-of-commit ledger)

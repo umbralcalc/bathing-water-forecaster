@@ -73,16 +73,19 @@ func LoadCached(
 	return site, false, nil
 }
 
-// readEntry loads a usable cache entry for the given window, if one is there.
+// readEntry loads a usable cache entry, if one is there, for use with the given
+// rain window. The cached record itself does not depend on the window: a longer
+// one than it was fetched for can only leave the oldest sample uncovered.
 func readEntry(path string, window int) (cacheEntry, bool) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return cacheEntry{}, false
 	}
 	var e cacheEntry
-	if json.Unmarshal(b, &e) != nil || e.Window != window || len(e.Site.Samples) == 0 {
+	if json.Unmarshal(b, &e) != nil || len(e.Site.Samples) == 0 {
 		return cacheEntry{}, false
 	}
+	e.Site.WindowDays = window
 	// Entries cached before a fault was known still hold its readings.
 	e.Site.Rain = hydro.ExcludeKnownFaults(e.Site.Gauge, e.Site.Rain)
 	return e, true

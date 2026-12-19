@@ -86,3 +86,15 @@ func TestLoadCachedReportsFailureWithoutCache(t *testing.T) {
 		t.Fatal("expected an error when the fetch fails and no cache exists")
 	}
 }
+
+// Changing the rain window must not throw away a cached record and refetch it.
+func TestLoadCachedReusesEntryForAnotherWindow(t *testing.T) {
+	dir := t.TempDir()
+	writeEntry(t, dir, "01234", time.Hour)
+	bw, hy := deadClients(t)
+
+	site, cached, err := LoadCached(context.Background(), bw, hy, "01234", 50.1, -1.2, "", 15, 3, dir, 7*24*time.Hour, false)
+	if err != nil || !cached || site.WindowDays != 3 {
+		t.Fatalf("got window=%d cached=%v err=%v, want the cached entry with window 3", site.WindowDays, cached, err)
+	}
+}

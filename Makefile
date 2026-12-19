@@ -8,7 +8,7 @@ BLOG    ?= ../umbralcalc.github.io
 OUT      = $(strip $(BLOG))/data/bathing-water-forecaster.json
 
 .DEFAULT_GOAL := help
-.PHONY: data data-refresh check-blog build test fmt vet clean help
+.PHONY: data data-refresh plots check-blog build test fmt vet clean help
 
 data: check-blog ## Refit with the latest data and write it into the blog checkout (BLOG=path)
 	go run ./cmd/export-dashboard -all -workers $(WORKERS) -limit $(LIMIT) -out $(OUT)
@@ -17,6 +17,9 @@ data: check-blog ## Refit with the latest data and write it into the blog checko
 data-refresh: check-blog ## Like 'data' but ignore the cache and refetch every site (slow; may rate-limit)
 	go run ./cmd/export-dashboard -all -refresh -workers $(WORKERS) -limit $(LIMIT) -out $(OUT)
 	@echo "→ $(OUT) fully refreshed; review it there and run ./publish.sh"
+
+plots: ## Regenerate the blog's interactive rainfall plots in embeds/ from the cached data
+	go run ./cmd/export-plots
 
 check-blog:
 	@test -d $(dir $(OUT)) || { echo "no blog checkout at $(BLOG); pass BLOG=path/to/umbralcalc.github.io"; exit 1; }
