@@ -140,6 +140,7 @@ go run ./cmd/fit-site        -point 04700   # fit one site, print the model
 go run ./cmd/explain         -point 04700   # decompose a forecast (Shapley)
 go run ./cmd/exceedance-backtest -all       # expanding-window backtest vs baselines
 go run ./cmd/vs-ea-prediction    -all       # head-to-head vs the EA flag
+go run ./cmd/calibration                    # where it over-predicts, and why (uses the cache)
 go run ./cmd/censoring-ablation  -all       # cost of ignoring censoring
 go run ./cmd/skill-ceiling       -all       # predictable vs irreducible skill
 go run ./cmd/close-gap           -all       # fair-oracle decomposition

@@ -173,20 +173,6 @@ func main() {
 		len(data.Sites), *out, hits, fresh, failed)
 }
 
-// plausibleFit rejects degenerate fits — typically sites where nearly every
-// count is censored ("< limit"), so the latent mean is unidentifiable and the
-// optimiser collapses σ→0 with exploding coefficients. Such a fit produces a
-// meaningless step-function forecast, so it is excluded from the dashboard rather
-// than shown. Bounds are deliberately generous; real bacterial log-counts have
-// σ ≈ 1–3, per-mm rain effects well under 1, and seasonal swings under ~e⁴×.
-func plausibleFit(f exceedance.Regression) bool {
-	seasonAmp := math.Hypot(f.Beta[2], f.Beta[3])
-	return f.Sigma >= 0.3 && f.Sigma <= 10 &&
-		math.Abs(f.Beta[0]) <= 20 &&
-		math.Abs(f.Beta[1]) <= 1.0 &&
-		seasonAmp <= 4
-}
-
 func exportSite(site forecast.Site, window int, threshold float64, recent int) (siteOut, bool) {
 	type meta struct {
 		t     time.Time
@@ -221,7 +207,7 @@ func exportSite(site forecast.Site, window int, threshold float64, recent int) (
 	}
 	var fits []fitOut
 	for _, f := range exceedance.FitAverage(obs, window) {
-		if !plausibleFit(f) {
+		if !f.Plausible() {
 			return siteOut{}, false // degenerate fit (e.g. all-censored site, σ→0)
 		}
 		fits = append(fits, fitOut{
