@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"github.com/umbralcalc/bathing-water-forecaster/internal/bwq"
-	"github.com/umbralcalc/bathing-water-forecaster/internal/catchment"
 	"github.com/umbralcalc/bathing-water-forecaster/internal/exceedance"
 	"github.com/umbralcalc/bathing-water-forecaster/internal/forecast"
 	"github.com/umbralcalc/bathing-water-forecaster/internal/hydro"
@@ -32,7 +31,7 @@ import (
 type row struct {
 	t           time.Time
 	obs         []exceedance.Observation // one per cut
-	rain        []float64                // totals over 1..WindowDays days
+	covars      []float64                // forecast.Site.Covariates
 	rainOK      bool
 	exceeded    bool
 	determinate bool
@@ -145,12 +144,12 @@ func compareSite(site forecast.Site, flagByDay map[string]bwq.RiskLevel, cuts []
 		if !complete {
 			continue
 		}
-		rain, rainOK := catchment.AntecedentTotals(site.Rain, s.Time, site.WindowDays)
+		covars, rainOK := site.Covariates(s.Time)
 		exc, det := forecast.EitherExceeded(s, cuts)
 		lvl, present := flagByDay[s.Time.Format("2006-01-02")]
 		rows = append(rows, row{
 			t: s.Time, obs: obs,
-			rain: rain, rainOK: rainOK,
+			covars: covars, rainOK: rainOK,
 			exceeded: exc, determinate: det,
 			eaLevel: lvl, eaPresent: present && lvl != bwq.RiskUnknown,
 		})
@@ -165,8 +164,8 @@ func compareSite(site forecast.Site, flagByDay map[string]bwq.RiskLevel, cuts []
 		if eligible {
 			var pModel float64
 			for j, c := range cuts {
-				fit := exceedance.FitAverage(train[j], site.WindowDays)
-				pModel = forecast.EitherProb(pModel, fit.ExceedanceProb(cur.rain, c.Threshold))
+				fit := site.Fit(train[j], c)
+				pModel = forecast.EitherProb(pModel, fit.ExceedanceProb(cur.covars, c.Threshold))
 			}
 			pBase := float64(detExc) / float64(detN)
 			pEA := eaCalibratedProb(cur.eaLevel, incN, incExc, normN, normExc, pBase)
@@ -191,7 +190,7 @@ func compareSite(site forecast.Site, flagByDay map[string]bwq.RiskLevel, cuts []
 		// Fold the sample into the expanding priors.
 		if cur.rainOK {
 			for j, o := range cur.obs {
-				train[j] = append(train[j], exceedance.CovObservation{LogValue: o.LogValue, Censoring: o.Censoring, Covars: cur.rain})
+				train[j] = append(train[j], exceedance.CovObservation{LogValue: o.LogValue, Censoring: o.Censoring, Covars: cur.covars})
 			}
 		}
 		if cur.determinate && cur.rainOK && cur.eaPresent {
@@ -250,12 +249,12 @@ func report(cuts []forecast.Cut, sites int, model, ea, base []forecast.Resolutio
 	fmt.Printf("    when EA said 'normal':    %s exceeded\n", rate(ctg.normExc, ctg.normN))
 
 	fmt.Printf("\n  %-16s %8s %9s\n", "method", "Brier", "logloss")
-	fmt.Printf("  %-16s %8.4f %9.4f\n", "rain-model", sm.MeanBrier, sm.MeanLogLoss)
+	fmt.Printf("  %-16s %8.4f %9.4f\n", "model", sm.MeanBrier, sm.MeanLogLoss)
 	fmt.Printf("  %-16s %8.4f %9.4f\n", "EA-calibrated", se.MeanBrier, se.MeanLogLoss)
 	fmt.Printf("  %-16s %8.4f %9.4f\n", "base-rate", sb.MeanBrier, sb.MeanLogLoss)
 
-	fmt.Printf("\n  Brier skill of rain-model vs EA flag:   %+.3f\n", skill(sm.MeanBrier, se.MeanBrier))
-	fmt.Printf("  Brier skill of rain-model vs base-rate: %+.3f\n", skill(sm.MeanBrier, sb.MeanBrier))
+	fmt.Printf("\n  Brier skill of model vs EA flag:   %+.3f\n", skill(sm.MeanBrier, se.MeanBrier))
+	fmt.Printf("  Brier skill of model vs base-rate: %+.3f\n", skill(sm.MeanBrier, sb.MeanBrier))
 
 	fmt.Println("\n  Model reliability (forecast band → empirical exceedance rate):")
 	for _, b := range sm.ReliabilityBins {

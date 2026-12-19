@@ -21,7 +21,8 @@ trust, for every designated site, with the honest result stated up front.
    the apparent gap to a perfect-hindsight model is mostly *unattainable
    over-fitting*; more covariates, recency weighting and coefficient pooling each
    recover little or nothing. What does help is not committing to one rain window:
-   averaging the 1, 2 and 3-day models improves *E. coli* log-loss by about 3%.
+   averaging the 1, 2 and 3-day models improves *E. coli* log-loss by about 3%. So
+   does the **tidal range**, by a further 1.3% at coastal sites.
 2. **One thing genuinely adds out-of-sample skill: a shared regional anomaly,
    inferred by sequential Monte Carlo.** Knowing how the rest of the coast is doing
    *this week* — information a per-site model cannot see — improves a held-out
@@ -60,11 +61,25 @@ after very heavy rain, so with a straight line the forecast after 40 mm or more 
 day averaged 56% when 26% exceeded; it now averages 41%. Of 13 levelling shapes,
 this was one of the two best on seasons to 2020, and it improved log-loss on
 2021–2026 by 1.1% (95% interval 0.2% to 2.4%). `go run ./cmd/calibration` shows what over-prediction is left.
-The window comparison above was made before this change. The single 2-day analyses
+
+Coastal sites also use the **tidal range** around the sample
+(`tide.RelativeRange`): counts run higher at spring tides than at neaps. The range is
+astronomical, so it is known for any date. One site's record is too short to settle so
+weak an effect, so each site's slope is held towards the typical site's by a prior
+estimated from seasons to 2020. On 2021–2026 this improved log-loss by **1.3%** (95%
+interval 0.1% to 2.4%) at 427 coastal sites, and it helped in all 14 seasons scored; a
+slope fitted freely at each site gained 1.1%, with an interval that includes no gain.
+`go run ./cmd/tide-backtest` reproduces this. The backtest uses the tide at the time of
+the sample. `forecast` has to use the tide at the commit time, because the next sample's
+date is not known, so expect it to gain less the longer the wait for that sample.
+
+The rain-window comparison above was made before rain's effect levelled off. The single 2-day analyses
 below keep the straight line, `f(r) = r`.
 
 `forecast`, `exceedance-backtest`, `vs-ea-prediction`, `explain` and
-`export-dashboard` use the average. The other analyses, the stochadex partition
+`export-dashboard` use the average. Only `forecast`, `exceedance-backtest` and
+`vs-ea-prediction` include the tide: the published map, and `calibration` and `explain`,
+which describe it, still use rain and season alone. The other analyses, the stochadex partition
 graph and the configs in `cfg/` study a single 2-day model.
 
 - **Censoring is first-class.** Most counts are `< reporting limit`; the likelihood
@@ -87,8 +102,9 @@ taken. Site counts differ by analysis and are given in the table.
 
 | finding | result |
 |---|---|
-| **Either bacterium** (448 sites, 84,570 samples) | 4.9% exceeded; backtest log-loss **0.165** vs base-rate 0.194 vs "did it rain" 0.209. The *E. coli* forecast alone scores 0.178 on the same outcomes |
-| **Calibration, either bacterium** | forecasts under 20% averaged 4.0% and 4.0% exceeded; 20–40%: 27% and 27%; 60–80%: 68% and 59% |
+| **Either bacterium** (448 sites, 84,570 samples) | 4.9% exceeded; backtest log-loss **0.163** vs base-rate 0.194 vs "did it rain" 0.209. The *E. coli* forecast alone scores 0.177 on the same outcomes |
+| **Tidal range** (427 coastal sites, 38,638 samples from 2021–2026) | log-loss **0.1640** with it, 0.1662 without |
+| **Calibration, either bacterium** | forecasts under 20% averaged 3.7% and 3.9% exceeded; 20–40%: 27% and 28%; 60–80%: 68% and 59% |
 | **Censoring matters, invisibly** (437 sites) | ignoring it (~61% censored) barely moves Brier but worsens **log-loss +21.8%** |
 | **Beats the naive baselines** (448 sites) | backtest log-loss **0.083** vs base-rate 0.111 vs "did it rain" 0.120 |
 | **Averaging rain windows** (448 sites) | log-loss **0.0832** vs 0.0875, 0.0847 and 0.0849 for the 1, 2 and 3-day windows alone, on the same 84,571 samples |
@@ -97,13 +113,14 @@ taken. Site counts differ by analysis and are given in the table.
 | **Skill ceiling** (138 sites) | a cross-validated fair oracle scores *worse than climatology* — ~215% of the apparent gap is over-fitting; the model already sits at the attainable frontier |
 | **Regional anomaly (SMC)** (up to 220 sites) | over **48,780 leave-one-out forecasts**, conditioning on the inferred anomaly improves log-loss **−3.1%** |
 
-The first two rows cover both bacteria; the rest are *E. coli* only. On its
-own exceedances (4.3% of samples) the enterococci fit has a log-loss of 0.150.
+The first three rows cover both bacteria and include the tide; the rest are *E. coli*
+only, from before it was added. On its own exceedances (4.3% of samples) the
+enterococci fit has a log-loss of 0.148.
 
 The EA comparison was run before rain's effect was made to level off. Rerun on three
 EA-forecast sites (704 samples), that change left it level: log-loss 0.113 before and
 after, against 0.190 for the EA flag. Counting
-either bacterium at the same sites and samples, it is 0.147 against 0.254, and 21 of 32
+either bacterium at the same sites and samples, it is 0.147 against 0.254 (0.149 once the tide is included), and 21 of 32
 exceedances landed on `normal` days.
 
 Earlier versions of these results used the rainfall total dated with the sample's own
@@ -172,6 +189,8 @@ go run ./cmd/fit-site        -point 04700   # fit one site, print the model
 go run ./cmd/explain         -point 04700   # decompose a forecast (Shapley)
 go run ./cmd/exceedance-backtest -all       # expanding-window backtest vs baselines
 go run ./cmd/exceedance-backtest -cache data/raw/sites  # the same, from the cache
+go run ./cmd/tide-backtest                  # what the tidal range adds (uses the cache)
+go run ./cmd/fit-tides                      # refit the tidal constants (new sites only)
 go run ./cmd/vs-ea-prediction    -all       # head-to-head vs the EA flag
 go run ./cmd/calibration                    # where it over-predicts, and why (uses the cache)
 go run ./cmd/censoring-ablation  -all       # cost of ignoring censoring
@@ -192,6 +211,7 @@ internal/
   bwq/               EA Bathing Water Quality + RiskPrediction client (censoring, dedup, sites)
   hydro/             EA Hydrology rainfall client
   catchment/         site → gauge linkage, antecedent / lagged rainfall
+  tide/              tidal range from embedded harmonic constants
   exceedance/        censored log-count likelihood, regression, attribution
   pooling/           empirical-Bayes partial pooling
   forecast/          proof-of-commit ledger, censoring-aware resolution, scoring
@@ -222,7 +242,8 @@ retrospectively rather than from a live accumulating ledger.
 
 Contains public sector information from the Environment Agency (Bathing Water
 Quality, Hydrology and RiskPrediction APIs) licensed under the
-Open Government Licence v3.0. This is a non-commercial public-interest
+Open Government Licence v3.0. Tidal constants were fitted to sea level from the
+[Open-Meteo](https://open-meteo.com/) marine API (CC BY 4.0). This is a non-commercial public-interest
 methodological exercise, is not affiliated with or endorsed by the Environment
 Agency, and is **not an official source of advice on bathing-water safety** — for
 that, consult the EA's

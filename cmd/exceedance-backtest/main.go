@@ -1,5 +1,5 @@
 // Command exceedance-backtest runs an expanding-window, no-leakage backtest of
-// the rainfall-driven exceedance model — the chance that E. coli or enterococci
+// the rain-and-tide exceedance model — the chance that E. coli or enterococci
 // exceed their cuts — and scores it against the two baselines
 // that set the bar: a per-site seasonal base rate, and the naive "did it
 // rain recently" rule.
@@ -29,7 +29,6 @@ import (
 	"time"
 
 	"github.com/umbralcalc/bathing-water-forecaster/internal/bwq"
-	"github.com/umbralcalc/bathing-water-forecaster/internal/catchment"
 	"github.com/umbralcalc/bathing-water-forecaster/internal/exceedance"
 	"github.com/umbralcalc/bathing-water-forecaster/internal/forecast"
 	"github.com/umbralcalc/bathing-water-forecaster/internal/hydro"
@@ -40,7 +39,7 @@ import (
 type row struct {
 	t           time.Time
 	counts      []count   // one per cut
-	rain        []float64 // totals over 1..WindowDays days
+	covars      []float64 // forecast.Site.Covariates: rain over 1..WindowDays days first
 	rainOK      bool
 	exceeded    bool // either determinand
 	determinate bool
@@ -169,11 +168,11 @@ func backtestSite(site forecast.Site, cuts []forecast.Cut, minTrain int, wetCut 
 			counts[j].obs, counts[j].present = exceedance.ObservationFromCount(c.Count(s))
 			counts[j].exceeded, counts[j].determinate = forecast.Exceeded(c.Count(s), c.Threshold)
 		}
-		rain, rainOK := catchment.AntecedentTotals(site.Rain, s.Time, site.WindowDays)
+		covars, rainOK := site.Covariates(s.Time)
 		exc, det := forecast.EitherExceeded(s, cuts)
 		rows = append(rows, row{
 			t: s.Time, counts: counts,
-			rain: rain, rainOK: rainOK,
+			covars: covars, rainOK: rainOK,
 			exceeded: exc, determinate: det,
 		})
 	}
@@ -188,11 +187,12 @@ func backtestSite(site forecast.Site, cuts []forecast.Cut, minTrain int, wetCut 
 			var pModel float64
 			pWindow := make([]float64, site.WindowDays)
 			for j, c := range cuts {
-				fit := exceedance.FitAverage(train[j], site.WindowDays)
-				p := fit.ExceedanceProb(cur.rain, c.Threshold)
+				fit := site.Fit(train[j], c)
+				p := fit.ExceedanceProb(cur.covars, c.Threshold)
 				pModel = forecast.EitherProb(pModel, p)
 				for k, r := range fit {
-					pWindow[k] = forecast.EitherProb(pWindow[k], r.ExceedanceProb([]float64{exceedance.RainEffect(cur.rain[k])}, c.Threshold))
+					own := append([]float64{exceedance.RainEffect(cur.covars[k])}, cur.covars[site.WindowDays:]...)
+					pWindow[k] = forecast.EitherProb(pWindow[k], r.ExceedanceProb(own, c.Threshold))
 				}
 				out.single[j] = append(out.single[j], resolution(p, cur.exceeded))
 				if cur.counts[j].determinate {
@@ -200,7 +200,7 @@ func backtestSite(site forecast.Site, cuts []forecast.Cut, minTrain int, wetCut 
 				}
 			}
 			pBase := float64(detExc) / float64(detN)
-			pRain := rainRuleProb(cur.rain[ruleCol], wetCut, wetN, wetExc, dryN, dryExc, pBase)
+			pRain := rainRuleProb(cur.covars[ruleCol], wetCut, wetN, wetExc, dryN, dryExc, pBase)
 
 			out.model = append(out.model, resolution(pModel, cur.exceeded))
 			out.base = append(out.base, resolution(pBase, cur.exceeded))
@@ -215,7 +215,7 @@ func backtestSite(site forecast.Site, cuts []forecast.Cut, minTrain int, wetCut 
 			for j, c := range cur.counts {
 				if c.present {
 					train[j] = append(train[j], exceedance.CovObservation{
-						LogValue: c.obs.LogValue, Censoring: c.obs.Censoring, Covars: cur.rain,
+						LogValue: c.obs.LogValue, Censoring: c.obs.Censoring, Covars: cur.covars,
 					})
 				}
 			}
@@ -225,7 +225,7 @@ func backtestSite(site forecast.Site, cuts []forecast.Cut, minTrain int, wetCut 
 			if cur.exceeded {
 				detExc++
 			}
-			if cur.rain[ruleCol] >= wetCut {
+			if cur.covars[ruleCol] >= wetCut {
 				wetN++
 				if cur.exceeded {
 					wetExc++
@@ -283,7 +283,7 @@ func report(cuts []forecast.Cut, nSites int, s siteScores) {
 	fmt.Printf("\nExpanding-window backtest — %d sites, %d samples, %.1f%% exceeded E.coli %.0f or enterococci %.0f\n",
 		nSites, sm.N, 100*sm.BaseRate, cuts[0].Threshold, cuts[1].Threshold)
 	fmt.Printf("\n  %-16s %8s %9s\n", "method", "Brier", "logloss")
-	fmt.Printf("  %-16s %8.4f %9.4f\n", "rain-model", sm.MeanBrier, sm.MeanLogLoss)
+	fmt.Printf("  %-16s %8.4f %9.4f\n", "model", sm.MeanBrier, sm.MeanLogLoss)
 	for k, rs := range s.windows {
 		sw := forecast.Aggregate(rs)
 		fmt.Printf("  %-16s %8.4f %9.4f\n", fmt.Sprintf("%d-day only", k+1), sw.MeanBrier, sw.MeanLogLoss)
@@ -301,8 +301,8 @@ func report(cuts []forecast.Cut, nSites int, s siteScores) {
 		fmt.Printf("  %-16s %8.4f %9.4f  (n=%d, %.1f%% exceeded)\n", c.Determinand, so.MeanBrier, so.MeanLogLoss, so.N, 100*so.BaseRate)
 	}
 
-	fmt.Printf("\n  Brier skill of rain-model vs base-rate: %+.3f\n", skill(sm.MeanBrier, sb.MeanBrier))
-	fmt.Printf("  Brier skill of rain-model vs rain-rule: %+.3f\n", skill(sm.MeanBrier, sr.MeanBrier))
+	fmt.Printf("\n  Brier skill of model vs base-rate: %+.3f\n", skill(sm.MeanBrier, sb.MeanBrier))
+	fmt.Printf("  Brier skill of model vs rain-rule: %+.3f\n", skill(sm.MeanBrier, sr.MeanBrier))
 
 	fmt.Println("\n  Model reliability (forecast band → empirical exceedance rate):")
 	for _, b := range sm.ReliabilityBins {

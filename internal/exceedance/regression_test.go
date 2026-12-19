@@ -185,3 +185,22 @@ func TestRegressionWithNoCovariatesMatchesGaussian(t *testing.T) {
 		t.Errorf("no-covariate regression sigma %.5f should match Gaussian sigma %.5f", reg.Sigma, base.Sigma)
 	}
 }
+
+func TestPriorPullsCoefficientFromDataToItsMean(t *testing.T) {
+	var obs []CovObservation
+	for i := 0; i < 60; i++ {
+		x, noise := float64(i%7)-3, float64(i%5)-2
+		obs = append(obs, CovObservation{LogValue: 2 + 0.5*x + noise, Covars: []float64{x}})
+	}
+	slope := func(p ...Prior) float64 { return FitRegressionPrior(obs, 1, p).Beta[1] }
+	free := FitRegression(obs, 1).Beta[1]
+	if got := slope(Prior{}); math.Abs(got-free) > 1e-6 {
+		t.Errorf("flat prior: slope = %v, want the free fit's %v", got, free)
+	}
+	if got := slope(Prior{Mean: -1, SD: 1e-4}); math.Abs(got+1) > 1e-3 {
+		t.Errorf("tight prior: slope = %v, want its mean -1", got)
+	}
+	if got := slope(Prior{Mean: -1, SD: 0.1}); got <= -1 || got >= free {
+		t.Errorf("slope = %v, want between the prior mean -1 and the free fit's %v", got, free)
+	}
+}

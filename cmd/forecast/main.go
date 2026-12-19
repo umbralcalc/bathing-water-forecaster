@@ -6,7 +6,8 @@
 //
 // Everything used to form a commitment — training samples and the antecedent-
 // rainfall covariate — is bounded strictly before the commit time, so a forecast
-// can never see its own outcome. With -as-of in the past this reproduces a
+// can never see its own outcome. Coastal sites also use the tidal range at the commit
+// time. That is known for any date, but the date of the next sample is not. With -as-of in the past this reproduces a
 // historical commitment for backtesting the loop; with the default (now) it is a
 // live in-season forecast.
 package main
@@ -20,7 +21,6 @@ import (
 	"time"
 
 	"github.com/umbralcalc/bathing-water-forecaster/internal/bwq"
-	"github.com/umbralcalc/bathing-water-forecaster/internal/exceedance"
 	"github.com/umbralcalc/bathing-water-forecaster/internal/forecast"
 	"github.com/umbralcalc/bathing-water-forecaster/internal/hydro"
 	"github.com/umbralcalc/bathing-water-forecaster/internal/siteload"
@@ -72,13 +72,18 @@ func main() {
 		}
 		point := tgt.Notation
 
-		rain, ok := site.AntecedentAsOf(commitTime)
+		covars, ok := site.Covariates(commitTime)
 		if !ok {
 			log.Printf("skip %s (%s): no rainfall coverage for the commit window", point, site.Name)
 			continue
 		}
+		rain := covars[:*window]
+		var tidalRange *float64
+		if len(covars) > *window {
+			tidalRange = &covars[*window]
+		}
 
-		components, fewest := fitComponents(site, commitTime, rain, forecast.Cuts(*threshold, *entThreshold))
+		components, fewest := fitComponents(site, commitTime, covars, forecast.Cuts(*threshold, *entThreshold))
 		if fewest < 20 {
 			log.Printf("skip %s (%s): only %d training samples before %s",
 				point, site.Name, fewest, commitTime.Format("2006-01-02"))
@@ -94,6 +99,7 @@ func main() {
 			PExceed:          p,
 			WindowDays:       *window,
 			AntecedentRainMM: rain,
+			TidalRange:       tidalRange,
 			Gauge:            site.Gauge,
 			Components:       components,
 		})
@@ -116,7 +122,7 @@ func main() {
 // fitComponents fits and forecasts each determinand from samples and covariates
 // strictly before the commit time, so there is no leakage. fewest is the smallest
 // training set; below two samples nothing is fitted.
-func fitComponents(site forecast.Site, commitTime time.Time, rain []float64, cuts []forecast.Cut) (out []forecast.Component, fewest int) {
+func fitComponents(site forecast.Site, commitTime time.Time, covars []float64, cuts []forecast.Cut) (out []forecast.Component, fewest int) {
 	for i, cut := range cuts {
 		train := site.TrainingSet(commitTime, cut)
 		if i == 0 || len(train) < fewest {
@@ -125,7 +131,7 @@ func fitComponents(site forecast.Site, commitTime time.Time, rain []float64, cut
 		if len(train) < 2 {
 			return nil, fewest
 		}
-		fit := exceedance.FitAverage(train, site.WindowDays)
+		fit := site.Fit(train, cut)
 		models := make([]forecast.ModelParams, len(fit))
 		for k, r := range fit {
 			models[k] = forecast.ModelParams{Beta: r.Beta, Sigma: r.Sigma}
@@ -133,7 +139,7 @@ func fitComponents(site forecast.Site, commitTime time.Time, rain []float64, cut
 		out = append(out, forecast.Component{
 			Determinand: cut.Determinand,
 			Threshold:   cut.Threshold,
-			PExceed:     fit.ExceedanceProb(rain, cut.Threshold),
+			PExceed:     fit.ExceedanceProb(covars, cut.Threshold),
 			TrainN:      len(train),
 			Models:      models,
 		})

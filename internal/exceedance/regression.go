@@ -180,6 +180,17 @@ func invertSym(A [][]float64) ([][]float64, bool) {
 // the coefficients are returned on the original scale. nCov is the covariate
 // count; every observation's Covars slice must have that length.
 func FitRegression(obs []CovObservation, nCov int) Regression {
+	return FitRegressionPrior(obs, nCov, nil)
+}
+
+// Prior is a Gaussian prior on one covariate's coefficient, on the covariate's own
+// scale. The zero value is flat: the coefficient is left to the data.
+type Prior struct{ Mean, SD float64 }
+
+// FitRegressionPrior is [FitRegression] with a prior on each covariate coefficient,
+// for effects too weak for one site's record to settle. Coefficients without an entry
+// in priors are left to the data. LogLk is still the log-likelihood alone.
+func FitRegressionPrior(obs []CovObservation, nCov int, priors []Prior) Regression {
 	if len(obs) == 0 {
 		return Regression{Beta: make([]float64, nCov+1)}
 	}
@@ -197,6 +208,12 @@ func FitRegression(obs []CovObservation, nCov int) Regression {
 				mu += theta[j+1] * standardise(obs[i].Covars[j], mean[j], sd[j])
 			}
 			nll -= logLikOne(Observation{LogValue: obs[i].LogValue, Censoring: obs[i].Censoring}, mu, sigma)
+		}
+		for j, p := range priors {
+			if p.SD > 0 && sd[j] > 0 {
+				z := (theta[j+1]/sd[j] - p.Mean) / p.SD
+				nll += z * z / 2
+			}
 		}
 		return nll
 	}

@@ -33,6 +33,13 @@ func RainEffect(mm float64) float64 {
 // FitAverage fits one member per rain window. The first nWindows columns of each
 // observation are the window totals in mm; any remaining columns go to every member.
 func FitAverage(obs []CovObservation, nWindows int) Average {
+	return FitAveragePrior(obs, nWindows, nil)
+}
+
+// FitAveragePrior is [FitAverage] with priors on the coefficients of the shared
+// columns, in their order. The rain slopes are always left to the data.
+func FitAveragePrior(obs []CovObservation, nWindows int, shared []Prior) Average {
+	priors := append([]Prior{{}}, shared...)
 	avg := make(Average, nWindows)
 	for k := range avg {
 		own := make([]CovObservation, len(obs))
@@ -41,7 +48,7 @@ func FitAverage(obs []CovObservation, nWindows int) Average {
 			own[i] = CovObservation{LogValue: o.LogValue, Censoring: o.Censoring, Covars: memberCovars(o.Covars, k, nWindows)}
 			nCov = len(own[i].Covars)
 		}
-		avg[k] = FitRegression(own, nCov)
+		avg[k] = FitRegressionPrior(own, nCov, priors)
 	}
 	return avg
 }

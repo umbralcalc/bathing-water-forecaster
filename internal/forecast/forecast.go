@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/umbralcalc/bathing-water-forecaster/internal/bwq"
-	"github.com/umbralcalc/bathing-water-forecaster/internal/catchment"
 	"github.com/umbralcalc/bathing-water-forecaster/internal/exceedance"
 	"github.com/umbralcalc/bathing-water-forecaster/internal/hydro"
 )
@@ -27,7 +26,7 @@ import (
 // ModelParams records the fitted single-site model behind a prediction, so a
 // commitment is fully reproducible from the ledger.
 type ModelParams struct { // one per rain window
-	Beta  []float64 `json:"beta"` // Beta[0] intercept, Beta[1] slope on exceedance.RainEffect(rain)
+	Beta  []float64 `json:"beta"` // intercept, slope on exceedance.RainEffect(rain), then on the coast slope on tide.RelativeRange
 	Sigma float64   `json:"sigma"`
 }
 
@@ -47,7 +46,8 @@ type Prediction struct {
 	CommitTime       time.Time   `json:"commitTime"`
 	PExceed          float64     `json:"pExceed"` // P(any component exceeds); see EitherProb
 	WindowDays       int         `json:"windowDays"`
-	AntecedentRainMM []float64   `json:"antecedentRainMM"` // totals over 1..WindowDays days
+	AntecedentRainMM []float64   `json:"antecedentRainMM"`             // totals over 1..WindowDays days
+	TidalRange       *float64    `json:"relativeTidalRange,omitempty"` // at CommitTime; see tide.RelativeRange. Absent inland
 	Gauge            string      `json:"gauge"`
 	Components       []Component `json:"components"`
 }
@@ -96,8 +96,7 @@ func (p Prediction) Cuts() []Cut {
 
 // TrainingSet builds one determinand's censored observations from samples taken strictly before
 // cutoff that have full antecedent-rainfall coverage — the leakage-free training
-// data for a commitment at cutoff. The covariates are the rain totals over each
-// window of 1 to WindowDays days, as exceedance.FitAverage expects.
+// data for a commitment at cutoff, with covariates from Covariates.
 func (s Site) TrainingSet(cutoff time.Time, cut Cut) []exceedance.CovObservation {
 	var obs []exceedance.CovObservation
 	for _, sm := range s.Samples {
@@ -108,24 +107,17 @@ func (s Site) TrainingSet(cutoff time.Time, cut Cut) []exceedance.CovObservation
 		if !ok {
 			continue
 		}
-		rain, ok := catchment.AntecedentTotals(s.Rain, sm.Time, s.WindowDays)
+		covars, ok := s.Covariates(sm.Time)
 		if !ok {
 			continue
 		}
 		obs = append(obs, exceedance.CovObservation{
 			LogValue:  o.LogValue,
 			Censoring: o.Censoring,
-			Covars:    rain,
+			Covars:    covars,
 		})
 	}
 	return obs
-}
-
-// AntecedentAsOf returns the antecedent rainfall over each window of 1 to
-// WindowDays rain days complete at t, using only rainfall observed up to t — the
-// covariates frozen into a commitment.
-func (s Site) AntecedentAsOf(t time.Time) ([]float64, bool) {
-	return catchment.AntecedentTotals(s.Rain, t, s.WindowDays)
 }
 
 // NextSampleAfter returns the earliest sample taken strictly after t.

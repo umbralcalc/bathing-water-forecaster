@@ -2,7 +2,8 @@
 
 Data sources, their licences, and the **verified** API surface for the
 bathing-water-forecaster. Everything here is Environment Agency open data under
-the **Open Government Licence v3.0**, no API key or registration required.
+the **Open Government Licence v3.0**, except the tide model (section 5). No source
+needs an API key or registration.
 
 Entries marked ✅ have been smoke-tested live against the API (see the
 "Verified" notes). Entries marked ⏳ are planned/expected and not yet confirmed.
@@ -252,6 +253,32 @@ flow/level gauges for river-mouth sites.
 Sediment type, sampling frequency, `waterQualityImpactedByHeavyRain`, named
 outfall features per site. Priors and pooling structure. ⏳ Locate the profile
 endpoint / document source.
+
+---
+
+## 5. Tides — Open-Meteo marine API ✅
+
+`GET https://marine-api.open-meteo.com/v1/marine?latitude=&longitude=&hourly=sea_level_height_msl&start_date=&end_date=`
+
+Data are CC BY 4.0; the free API is for non-commercial use, with limits of 5,000 calls
+an hour and 10,000 a day, where a long request counts as several calls. Used once, by
+`cmd/fit-tides`, to fit the harmonic constants in `internal/tide/constants.json`. Nothing
+calls it when forecasting.
+
+- **Sea level starts in about January 2026 (verified).** Earlier dates return nulls, so
+  the tide is fitted to January–July 2026 and calculated for other years, with the
+  standard corrections for the moon's 18.6-year cycle.
+- **Hourly values are means over the hour that the time stamp starts (inferred).** Taken as
+  levels at the stamp, the fitted tide ran about 30 minutes early at almost every EA gauge;
+  `fit-tides` shifts them by half an hour.
+- **Check against EA tide gauges, December 2026.** Correlation with the Flood-Monitoring
+  readings was 0.97 or better at 17 of 21 gauges. It was lower at Lowestoft (0.89),
+  Bournemouth (0.88), Weymouth (0.92) and Harwich (0.967), so the tide is least certain
+  around there. Only the range relative to its usual size is used, so an error of scale
+  does not matter.
+- **Coverage:** 427 of the 464 cached sites. Inland waters have no tide; those near enough
+  the coast to be given one (Windermere, Coniston, Henleaze Lake, River Fowey) are
+  excluded by name in `fit-tides`.
 
 ---
 
