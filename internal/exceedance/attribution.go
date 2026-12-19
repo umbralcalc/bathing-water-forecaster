@@ -32,6 +32,11 @@ type Attribution struct {
 // antecedent rain, an average-season day). With ≤ a handful of features the exact
 // 2^n subset sum below is trivially cheap.
 func (r Regression) AttributeExceedance(covars, neutral []float64, features []Feature, threshold float64) Attribution {
+	return attribute(func(x []float64) float64 { return r.ExceedanceProb(x, threshold) }, covars, neutral, features)
+}
+
+// attribute is the exact Shapley decomposition of any probability function.
+func attribute(prob func([]float64) float64, covars, neutral []float64, features []Feature) Attribution {
 	n := len(features)
 
 	// P(exceed) when the given subset of features is at its actual value and the
@@ -45,7 +50,7 @@ func (r Regression) AttributeExceedance(covars, neutral []float64, features []Fe
 				}
 			}
 		}
-		return r.ExceedanceProb(x, threshold)
+		return prob(x)
 	}
 
 	full := uint(1) << uint(n)

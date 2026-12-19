@@ -32,10 +32,13 @@ func main() {
 	limit := flag.Int("limit", 0, "cap the number of sites when -all (0 = no cap)")
 	asOf := flag.String("as-of", "", "commit date YYYY-MM-DD (default: today)")
 	dist := flag.Float64("dist", 15, "rain-gauge search radius (km)")
-	window := flag.Int("window", 2, "antecedent rainfall window (days)")
+	window := flag.Int("window", 3, "longest rain window (days); the forecast averages windows of 1 to this many days")
 	threshold := flag.Float64("threshold", 500, "E. coli exceedance cut (count/100ml)")
 	dir := flag.String("dir", "data/predictions", "ledger output directory")
 	flag.Parse()
+	if *window < 1 {
+		log.Fatal("-window must be at least 1")
+	}
 
 	commitTime := time.Now().UTC()
 	if *asOf != "" {
@@ -80,8 +83,12 @@ func main() {
 			continue
 		}
 
-		fit := exceedance.FitRegression(train, 1)
-		p := fit.ExceedanceProb([]float64{rain}, *threshold)
+		fit := exceedance.FitAverage(train, *window)
+		p := fit.ExceedanceProb(rain, *threshold)
+		models := make([]forecast.ModelParams, len(fit))
+		for k, r := range fit {
+			models[k] = forecast.ModelParams{Beta: r.Beta, Sigma: r.Sigma}
+		}
 
 		commit.Predictions = append(commit.Predictions, forecast.Prediction{
 			Point:            point,
@@ -94,10 +101,10 @@ func main() {
 			AntecedentRainMM: rain,
 			Gauge:            site.Gauge,
 			TrainN:           len(train),
-			Model:            forecast.ModelParams{Beta: fit.Beta, Sigma: fit.Sigma},
+			Models:           models,
 		})
-		fmt.Printf("  %s  %-28s  rain %5.1fmm  P(>%.0f) = %5.1f%%  (n=%d)\n",
-			point, trunc(site.Name, 28), rain, *threshold, 100*p, len(train))
+		fmt.Printf("  %s  %-28s  %d-day rain %5.1fmm  P(>%.0f) = %5.1f%%  (n=%d)\n",
+			point, trunc(site.Name, 28), *window, rain[len(rain)-1], *threshold, 100*p, len(train))
 	}
 
 	if len(commit.Predictions) == 0 {

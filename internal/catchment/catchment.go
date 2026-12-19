@@ -63,6 +63,21 @@ func AntecedentRainfall(readings []hydro.Reading, sampleTime time.Time, days int
 	return RainfallBetween(readings, sampleTime, days, 1)
 }
 
+// AntecedentTotals returns the antecedent rainfall over each window of 1 to
+// `days` complete rain days, the covariates of the averaged forecast model. ok is
+// false unless every one of those days has a usable reading.
+func AntecedentTotals(readings []hydro.Reading, sampleTime time.Time, days int) (totals []float64, ok bool) {
+	totals = make([]float64, days)
+	for k := range totals {
+		total, covered := AntecedentRainfall(readings, sampleTime, k+1)
+		if covered != k+1 {
+			return nil, false
+		}
+		totals[k] = total
+	}
+	return totals, days > 0
+}
+
 // RainfallBetween sums usable daily rainfall over a lagged window of rain days,
 // counted back from the one in progress at the sample time: startDaysBack ≥
 // endDaysBack ≥ 1, where 1 is the most recent complete rain day. Windows reaching

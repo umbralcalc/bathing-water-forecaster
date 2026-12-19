@@ -16,14 +16,16 @@ trust, for every designated site, with the honest result stated up front.
 1. **The per-site forecast is at its attainable skill ceiling.** Exceedances are
    rare (~2–3% of samples) and the truth is observed only weekly and heavily
    censored, so the predictable signal is small and mostly captured by one
-   covariate — 2-day antecedent rainfall. A cross-validated "fair oracle" shows
+   covariate — recent rainfall. A cross-validated "fair oracle" shows
    the apparent gap to a perfect-hindsight model is mostly *unattainable
    over-fitting*; more covariates, recency weighting and coefficient pooling each
-   recover little or nothing.
+   recover little or nothing. What does help is not committing to one rain window:
+   averaging the 1, 2 and 3-day models improves log-loss by about 3%.
 2. **One thing genuinely adds out-of-sample skill: a shared regional anomaly,
    inferred by sequential Monte Carlo.** Knowing how the rest of the coast is doing
    *this week* — information a per-site model cannot see — improves a held-out
-   site's forecast. It is the only lever here that beats the per-site ceiling.
+   site's forecast. It is the only lever here that uses anything beyond the site's
+   own record.
 
 ## The model
 
@@ -34,6 +36,19 @@ classification itself uses):
 log c = baseline + season(day-of-year) + β·antecedent-rain  (+ λ·regional-anomaly)
 P(exceed) = P(log c > log threshold)
 ```
+
+The forecast is the plain average of three such models per site, which use the rain
+over the last 1, 2 and 3 complete rain days (`exceedance.FitAverage`). Sites really
+do differ in how long rain matters, but exceedances are too rare to learn each
+site's own window: backtested over the 2016–2026 seasons (416 sites, 62,470
+forecasts), choosing a window per site made log-loss **2.6% worse** than a fixed
+2-day window, while averaging the same three windows everywhere made it **2.7%
+better**, in all 11 seasons. The averaging was found during that test, so later
+seasons are its real confirmation.
+
+`forecast`, `exceedance-backtest`, `vs-ea-prediction`, `explain` and
+`export-dashboard` use the average. The other analyses, the stochadex partition
+graph and the configs in `cfg/` study a single 2-day model.
 
 - **Censoring is first-class.** Most counts are `< reporting limit`; the likelihood
   treats them as interval observations (density / CDF / survival terms), proven by
@@ -56,8 +71,9 @@ taken. Site counts differ by analysis and are given in the table.
 | finding | result |
 |---|---|
 | **Censoring matters, invisibly** (437 sites) | ignoring it (~61% censored) barely moves Brier but worsens **log-loss +21.8%** |
-| **Beats the naive baselines** (437 sites) | backtest log-loss **0.086** vs base-rate 0.111 vs "did it rain" 0.121 |
-| **vs the EA flag** (4 EA-forecast sites, 902 samples) | level on Brier (0.023 each), **better on log-loss (0.093 vs 0.149)**; 13 of 22 exceedances landed on days the EA called `normal` |
+| **Beats the naive baselines** (448 sites) | backtest log-loss **0.084** vs base-rate 0.111 vs "did it rain" 0.120 |
+| **Averaging rain windows** (448 sites) | log-loss **0.0837** vs 0.0898, 0.0864 and 0.0861 for the 1, 2 and 3-day windows alone, on the same 84,568 samples |
+| **vs the EA flag** (4 EA-forecast sites, 905 samples) | about level on Brier (0.022 vs 0.023), **better on log-loss (0.091 vs 0.148)**; 13 of 22 exceedances landed on days the EA called `normal` |
 | **Pooling** (422 sites) | neutral for data-rich sites, helps the sparse ones very slightly (log-loss 0.149 → 0.148) |
 | **Skill ceiling** (138 sites) | a cross-validated fair oracle scores *worse than climatology* — ~215% of the apparent gap is over-fitting; the model already sits at the attainable frontier |
 | **Regional anomaly (SMC)** (up to 220 sites) | over **48,780 leave-one-out forecasts**, conditioning on the inferred anomaly improves log-loss **−3.1%** |
@@ -65,7 +81,8 @@ taken. Site counts differ by analysis and are given in the table.
 Earlier versions of these results used the rainfall total dated with the sample's own
 day, most of which falls after the sample, and included readings from a faulty gauge.
 Correcting both improved the backtest log-loss from 0.090 to 0.086 and reduced the
-regional anomaly's gain from −4.0% to −3.1% (see [SOURCES.md](SOURCES.md)).
+regional anomaly's gain from −4.0% to −3.1% (see [SOURCES.md](SOURCES.md)). Those
+figures are for the single 2-day model in use at the time.
 
 The particle filter recovers a synthetic latent trajectory at correlation 0.86
 from partly-censored data.
@@ -91,9 +108,9 @@ export refuses to replace the file if it has lost more than 10% of its sites, as
 happens when a run is throttled. `make data-refresh` forces a full refetch;
 `make help` lists every target.
 
-The post states the 2-day rainfall window (the last two 09:00–09:00 rain days
-complete before the sample) and the form of the model itself, so
-edit it as well if either of those changes.
+The post states the rain windows (the last 1, 2 and 3 complete 09:00–09:00 rain days
+before the sample) and averages the three fits itself, so edit it as well if the
+windows or the form of the model change, and publish the two together.
 
 ### Rainfall plots
 

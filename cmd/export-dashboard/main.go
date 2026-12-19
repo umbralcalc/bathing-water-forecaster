@@ -1,4 +1,4 @@
-// Command export-dashboard fits the rain+season model for a set of sites and
+// Command export-dashboard fits the averaged rain+season model for a set of sites and
 // writes their coefficients, locations, and recent resolved samples as
 // JSON to the data file behind the blog post that presents them
 // (umbralcalc.github.io). The post computes P(exceedance) client-side from these
@@ -32,7 +32,7 @@ import (
 
 type sampleOut struct {
 	Date  string  `json:"date"`
-	Rain  float64 `json:"rain"`
+	Rain  float64 `json:"rain"`  // over the last complete rain day
 	State int     `json:"state"` // 1 exceeded, 0 ok, -1 censored-below (definitely ok)
 }
 
@@ -43,16 +43,20 @@ type siteOut struct {
 	Lat    float64     `json:"lat"`
 	Long   float64     `json:"long"`
 	Gauge  string      `json:"gauge"`
-	Beta   [4]float64  `json:"beta"` // [intercept, rain, sin, cos]
-	Sigma  float64     `json:"sigma"`
+	Fits   []fitOut    `json:"fits"` // one per window; P(exceed) is their mean
 	N      int         `json:"n"`
 	Sample []sampleOut `json:"samples"`
+}
+
+type fitOut struct {
+	Beta  [4]float64 `json:"beta"` // [intercept, rain, sin, cos]
+	Sigma float64    `json:"sigma"`
 }
 
 type dataOut struct {
 	Generated string    `json:"generated"`
 	Threshold float64   `json:"threshold"`
-	Window    int       `json:"window"`
+	Windows   []int     `json:"windows"` // days of rain each of a site's fits uses
 	Sites     []siteOut `json:"sites"`
 }
 
@@ -61,7 +65,7 @@ func main() {
 	all := flag.Bool("all", true, "use every designated England site")
 	limit := flag.Int("limit", 0, "cap sites when -all (0 = all)")
 	dist := flag.Float64("dist", 15, "rain-gauge search radius (km)")
-	window := flag.Int("window", 2, "antecedent rainfall window (days)")
+	window := flag.Int("window", 3, "longest rain window (days); the forecast averages windows of 1 to this many days")
 	threshold := flag.Float64("threshold", 500, "E. coli exceedance cut")
 	recent := flag.Int("recent", 24, "recent resolved samples to include per site")
 	workers := flag.Int("workers", 8, "concurrent site fetches (higher risks EA API throttling)")
@@ -71,6 +75,9 @@ func main() {
 	minKeep := flag.Float64("min-keep", 0.9, "refuse to overwrite -out if the run exports less than this fraction of the sites already in it (0 disables)")
 	out := flag.String("out", "../umbralcalc.github.io/data/bathing-water-forecaster.json", "output file")
 	flag.Parse()
+	if *window < 1 {
+		log.Fatal("-window must be at least 1")
+	}
 	if *pointsCSV != "" {
 		*all = false
 	}
@@ -85,10 +92,14 @@ func main() {
 	}
 	log.Printf("exporting %d site(s) with %d workers", len(targets), *workers)
 
+	windows := make([]int, *window)
+	for k := range windows {
+		windows[k] = k + 1
+	}
 	data := dataOut{
 		Generated: time.Now().UTC().Format("2006-01-02"),
 		Threshold: *threshold,
-		Window:    *window,
+		Windows:   windows,
 	}
 
 	// The per-site work is independent and network-bound, so fan it out across a
@@ -189,12 +200,12 @@ func exportSite(site forecast.Site, window int, threshold float64, recent int) (
 		if !ok {
 			continue
 		}
-		rmm, cov := catchment.AntecedentRainfall(site.Rain, s.Time, window)
-		if cov != window {
+		rain, ok := catchment.AntecedentTotals(site.Rain, s.Time, window)
+		if !ok {
 			continue
 		}
 		ang := 2 * math.Pi * float64(s.Time.YearDay()) / 365.25
-		obs = append(obs, exceedance.CovObservation{LogValue: o.LogValue, Censoring: o.Censoring, Covars: []float64{rmm, math.Sin(ang), math.Cos(ang)}})
+		obs = append(obs, exceedance.CovObservation{LogValue: o.LogValue, Censoring: o.Censoring, Covars: append(append([]float64(nil), rain...), math.Sin(ang), math.Cos(ang))})
 		exc, det := forecast.Exceeded(s.EColi, threshold)
 		st := 0
 		switch {
@@ -203,14 +214,20 @@ func exportSite(site forecast.Site, window int, threshold float64, recent int) (
 		case exc:
 			st = 1
 		}
-		rows = append(rows, meta{s.Time, rmm, st})
+		rows = append(rows, meta{s.Time, rain[0], st})
 	}
 	if len(obs) < 40 {
 		return siteOut{}, false
 	}
-	fit := exceedance.FitRegression(obs, 3)
-	if !plausibleFit(fit) {
-		return siteOut{}, false // degenerate fit (e.g. all-censored site, σ→0)
+	var fits []fitOut
+	for _, f := range exceedance.FitAverage(obs, window) {
+		if !plausibleFit(f) {
+			return siteOut{}, false // degenerate fit (e.g. all-censored site, σ→0)
+		}
+		fits = append(fits, fitOut{
+			Beta:  [4]float64{round4(f.Beta[0]), round5(f.Beta[1]), round4(f.Beta[2]), round4(f.Beta[3])},
+			Sigma: round4(f.Sigma),
+		})
 	}
 
 	// Most-recent resolved samples for the overlay.
@@ -230,8 +247,7 @@ func exportSite(site forecast.Site, window int, threshold float64, recent int) (
 	return siteOut{
 		Point: site.Point, Name: site.Name, Region: region,
 		Lat: round4(site.Lat), Long: round4(site.Long), Gauge: site.Gauge,
-		Beta:  [4]float64{round4(fit.Beta[0]), round5(fit.Beta[1]), round4(fit.Beta[2]), round4(fit.Beta[3])},
-		Sigma: round4(fit.Sigma), N: len(obs), Sample: samples,
+		Fits: fits, N: len(obs), Sample: samples,
 	}, true
 }
 

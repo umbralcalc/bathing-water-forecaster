@@ -122,3 +122,20 @@ func TestLinkRainGaugesSortsByDistance(t *testing.T) {
 		t.Errorf("wrong daily measure id: %q", gauges[0].DailyMeasureID)
 	}
 }
+
+func TestAntecedentTotals(t *testing.T) {
+	readings := []hydro.Reading{
+		{Date: day("2026-06-01"), Value: 4, Valid: true},
+		{Date: day("2026-06-02"), Value: 2, Valid: true},
+		{Date: day("2026-06-03"), Value: 1, Valid: true},
+		{Date: day("2026-06-04"), Value: 50, Valid: true}, // still in progress at the sample
+	}
+	sample := day("2026-06-04").Add(12 * time.Hour)
+	got, ok := AntecedentTotals(readings, sample, 3)
+	if !ok || len(got) != 3 || got[0] != 1 || got[1] != 3 || got[2] != 7 {
+		t.Errorf("totals = %v ok=%v, want [1 3 7]", got, ok)
+	}
+	if _, ok := AntecedentTotals(readings, sample, 4); ok {
+		t.Error("a window with a missing day must not be ok")
+	}
+}

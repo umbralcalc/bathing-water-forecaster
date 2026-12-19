@@ -2,6 +2,9 @@
 #
 #   stochadex --config cfg/site-exceedance.yaml
 #
+# This is one member of the forecast, the 2-day rain window; the published forecast
+# averages it with the 1 and 3-day versions (exceedance.FitAverage).
+#
 # The YAML counterpart of compose.Run (internal/compose/compose.go). One step is
 # one sample day, not one calendar day: the 24 most recent samples in the model
 # export of 2026-12-18, oldest first. Coefficients are that export's (rounded)

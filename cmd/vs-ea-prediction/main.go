@@ -2,7 +2,7 @@
 // against the Environment Agency's own operational RiskPrediction flag, on the
 // same resolved samples — the project's distinctive open comparison.
 //
-//	vs-ea-prediction -points 04700,04600,04800,03600 -window 2 -threshold 500
+//	vs-ea-prediction -points 04700,04600,04800,03600 -window 3 -threshold 500
 //
 // The EA flag is a normal/increased triage signal, not a probability. To compare
 // fairly it is turned into an out-of-sample probability the same way every other
@@ -33,7 +33,7 @@ type row struct {
 	t           time.Time
 	logValue    float64
 	censoring   bwq.Censoring
-	rain        float64
+	rain        []float64 // totals over 1..WindowDays days
 	rainOK      bool
 	exceeded    bool
 	determinate bool
@@ -49,10 +49,13 @@ func main() {
 	all := flag.Bool("all", false, "compare on every designated England site")
 	limit := flag.Int("limit", 0, "cap sites when -all (0 = no cap)")
 	dist := flag.Float64("dist", 15, "rain-gauge search radius (km)")
-	window := flag.Int("window", 2, "antecedent rainfall window (days)")
+	window := flag.Int("window", 3, "longest rain window (days); the forecast averages windows of 1 to this many days")
 	threshold := flag.Float64("threshold", 500, "E. coli exceedance cut (count/100ml)")
 	minTrain := flag.Int("min-train", 30, "minimum prior samples before a site starts scoring")
 	flag.Parse()
+	if *window < 1 {
+		log.Fatal("-window must be at least 1")
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Minute)
 	defer cancel()
@@ -136,12 +139,12 @@ func compareSite(site forecast.Site, flagByDay map[string]bwq.RiskLevel, thresho
 		if !ok {
 			continue
 		}
-		rmm, cov := catchment.AntecedentRainfall(site.Rain, s.Time, site.WindowDays)
+		rain, rainOK := catchment.AntecedentTotals(site.Rain, s.Time, site.WindowDays)
 		exc, det := forecast.Exceeded(s.EColi, threshold)
 		lvl, present := flagByDay[s.Time.Format("2006-01-02")]
 		rows = append(rows, row{
 			t: s.Time, logValue: o.LogValue, censoring: o.Censoring,
-			rain: rmm, rainOK: cov == site.WindowDays,
+			rain: rain, rainOK: rainOK,
 			exceeded: exc, determinate: det,
 			eaLevel: lvl, eaPresent: present && lvl != bwq.RiskUnknown,
 		})
@@ -154,8 +157,8 @@ func compareSite(site forecast.Site, flagByDay map[string]bwq.RiskLevel, thresho
 	for _, cur := range rows {
 		eligible := cur.determinate && cur.rainOK && cur.eaPresent && len(train) >= minTrain && detN > 0
 		if eligible {
-			fit := exceedance.FitRegression(train, 1)
-			pModel := fit.ExceedanceProb([]float64{cur.rain}, threshold)
+			fit := exceedance.FitAverage(train, site.WindowDays)
+			pModel := fit.ExceedanceProb(cur.rain, threshold)
 			pBase := float64(detExc) / float64(detN)
 			pEA := eaCalibratedProb(cur.eaLevel, incN, incExc, normN, normExc, pBase)
 
@@ -178,7 +181,7 @@ func compareSite(site forecast.Site, flagByDay map[string]bwq.RiskLevel, thresho
 
 		// Fold the sample into the expanding priors.
 		if cur.rainOK {
-			train = append(train, exceedance.CovObservation{LogValue: cur.logValue, Censoring: cur.censoring, Covars: []float64{cur.rain}})
+			train = append(train, exceedance.CovObservation{LogValue: cur.logValue, Censoring: cur.censoring, Covars: cur.rain})
 		}
 		if cur.determinate && cur.rainOK && cur.eaPresent {
 			detN++

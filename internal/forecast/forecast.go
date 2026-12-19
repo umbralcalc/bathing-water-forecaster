@@ -26,24 +26,24 @@ import (
 
 // ModelParams records the fitted single-site model behind a prediction, so a
 // commitment is fully reproducible from the ledger.
-type ModelParams struct {
+type ModelParams struct { // one per rain window
 	Beta  []float64 `json:"beta"` // Beta[0] intercept, Beta[1] rain coefficient
 	Sigma float64   `json:"sigma"`
 }
 
 // Prediction is one committed forecast for the next weekly sample at a site.
 type Prediction struct {
-	Point            string      `json:"point"`
-	Name             string      `json:"name"`
-	CommitTime       time.Time   `json:"commitTime"`
-	Determinand      string      `json:"determinand"`
-	Threshold        float64     `json:"threshold"`
-	PExceed          float64     `json:"pExceed"`
-	WindowDays       int         `json:"windowDays"`
-	AntecedentRainMM float64     `json:"antecedentRainMM"`
-	Gauge            string      `json:"gauge"`
-	TrainN           int         `json:"trainN"`
-	Model            ModelParams `json:"model"`
+	Point            string        `json:"point"`
+	Name             string        `json:"name"`
+	CommitTime       time.Time     `json:"commitTime"`
+	Determinand      string        `json:"determinand"`
+	Threshold        float64       `json:"threshold"`
+	PExceed          float64       `json:"pExceed"`
+	WindowDays       int           `json:"windowDays"`
+	AntecedentRainMM []float64     `json:"antecedentRainMM"` // totals over 1..WindowDays days
+	Gauge            string        `json:"gauge"`
+	TrainN           int           `json:"trainN"`
+	Models           []ModelParams `json:"models"` // one per window; PExceed is their mean
 }
 
 // Commit is a full forecasting run: every site's commitment for one region at one
@@ -76,12 +76,13 @@ type Site struct {
 	Gauge      string
 	Samples    []bwq.Sample    // any order
 	Rain       []hydro.Reading // daily rainfall from the linked gauge
-	WindowDays int
+	WindowDays int             // longest antecedent-rain window
 }
 
 // TrainingSet builds censored observations from samples taken strictly before
 // cutoff that have full antecedent-rainfall coverage — the leakage-free training
-// data for a commitment at cutoff.
+// data for a commitment at cutoff. The covariates are the rain totals over each
+// window of 1 to WindowDays days, as exceedance.FitAverage expects.
 func (s Site) TrainingSet(cutoff time.Time) []exceedance.CovObservation {
 	var obs []exceedance.CovObservation
 	for _, sm := range s.Samples {
@@ -92,24 +93,24 @@ func (s Site) TrainingSet(cutoff time.Time) []exceedance.CovObservation {
 		if !ok {
 			continue
 		}
-		rain, cov := catchment.AntecedentRainfall(s.Rain, sm.Time, s.WindowDays)
-		if cov != s.WindowDays {
+		rain, ok := catchment.AntecedentTotals(s.Rain, sm.Time, s.WindowDays)
+		if !ok {
 			continue
 		}
 		obs = append(obs, exceedance.CovObservation{
 			LogValue:  o.LogValue,
 			Censoring: o.Censoring,
-			Covars:    []float64{rain},
+			Covars:    rain,
 		})
 	}
 	return obs
 }
 
-// AntecedentAsOf returns the antecedent rainfall over the last WindowDays rain
-// days complete at t, using only rainfall observed up to t — the covariate frozen into a commitment.
-func (s Site) AntecedentAsOf(t time.Time) (float64, bool) {
-	rain, cov := catchment.AntecedentRainfall(s.Rain, t, s.WindowDays)
-	return rain, cov == s.WindowDays
+// AntecedentAsOf returns the antecedent rainfall over each window of 1 to
+// WindowDays rain days complete at t, using only rainfall observed up to t — the
+// covariates frozen into a commitment.
+func (s Site) AntecedentAsOf(t time.Time) ([]float64, bool) {
+	return catchment.AntecedentTotals(s.Rain, t, s.WindowDays)
 }
 
 // NextSampleAfter returns the earliest sample taken strictly after t.

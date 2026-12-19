@@ -194,7 +194,8 @@ at 21 gauges over summer 2025: 09:00 start-dating matched exactly at 18 and was 
 far the closest alignment at the other 3. Samples are typically taken around midday,
 so the total dated with the sample's own day is mostly rain that fell *after* it.
 `catchment.AntecedentRainfall` therefore uses only rain days already complete at the
-sample time: for a midday sample on day D, the 2-day window is D−2 and D−1.
+sample time: for a midday sample on day D, the 2-day window is D−2 and D−1. The
+forecast averages the 1, 2 and 3-day windows, so it needs usable readings for D−3 to D−1.
 
 **Impossible totals are served as valid (verified).** Ten cached daily totals exceed
 the UK 24-hour record of 341.4 mm
