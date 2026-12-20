@@ -71,6 +71,10 @@ type dataOut struct {
 	Windows   []int   `json:"windows"`      // days of rain each of a site's fits uses
 	RainScale float64 `json:"rainScale"`    // mm; see exceedance.RainEffect
 
+	// Levels are the other counts to give each bacterium's chance of exceeding. The
+	// same fits give them, with the level in place of the cut; see forecast.Levels.
+	Levels []float64 `json:"levels"`
+
 	Covariates   []string              `json:"covariates"`   // of the fits
 	Constituents []string              `json:"constituents"` // of the tidal constants; see tide.Constituents
 	Tides        map[string]tide.Place `json:"tides"`
@@ -125,6 +129,7 @@ func main() {
 		EntCut:    *entThreshold,
 		Windows:   windows,
 		RainScale: exceedance.RainScaleMM,
+		Levels:    forecast.Levels,
 
 		Covariates:   covariates,
 		Constituents: tide.Constituents(),
