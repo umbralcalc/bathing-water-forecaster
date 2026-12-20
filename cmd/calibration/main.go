@@ -2,9 +2,10 @@
 // why. It produces the figures quoted in the blog post, along with the rain
 // limit its map warns beyond.
 //
-// A sample exceeds if E. coli or enterococci pass their cuts. Every sample is forecast from the same site's strictly earlier samples with the
-// model the map uses, then compared with what the lab found. Two further columns
-// separate the causes:
+// A sample exceeds if E. coli or enterococci pass their cuts. Every sample is forecast
+// from the same site's strictly earlier samples with the model the map uses, at the hour
+// it was taken, then compared with what the lab found. Two further columns separate the
+// causes:
 //
 //   - in-sample: the fit to all of the site's samples, scored on those samples.
 //     Over-prediction that is absent here comes from learning from too few samples.
@@ -24,7 +25,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/umbralcalc/bathing-water-forecaster/internal/catchment"
 	"github.com/umbralcalc/bathing-water-forecaster/internal/exceedance"
 	"github.com/umbralcalc/bathing-water-forecaster/internal/forecast"
 	"github.com/umbralcalc/bathing-water-forecaster/internal/siteload"
@@ -70,7 +70,7 @@ func main() {
 		if len(rows) < minTrain {
 			continue
 		}
-		full := fitCuts(rows, len(cuts), false)
+		full := fitCuts(site, rows, cuts, false)
 		if !plausible(full[0]) { // the map needs a usable E. coli fit
 			continue
 		}
@@ -85,7 +85,7 @@ func main() {
 		wg.Add(1)
 		go func() {
 			defer func() { <-slots; wg.Done() }()
-			results[i] = score(rows, full, cuts)
+			results[i] = score(site, rows, full, cuts)
 		}()
 	}
 	wg.Wait()
@@ -101,7 +101,7 @@ func main() {
 }
 
 // siteSamples returns a site's samples with both counts and usable rain, in time order, with covariates
-// [rain over 1, 2 and 3 days, sin, cos].
+// those of forecast.Site.Covariates.
 func siteSamples(site forecast.Site, cuts []forecast.Cut) []sample {
 	var rows []sample
 	for _, s := range site.Samples {
@@ -114,13 +114,12 @@ func siteSamples(site forecast.Site, cuts []forecast.Cut) []sample {
 		if len(row.obs) < len(cuts) {
 			continue
 		}
-		rain, ok := catchment.AntecedentTotals(site.Rain, s.Time, windows)
+		covars, ok := site.Covariates(s.Time)
 		if !ok {
 			continue
 		}
-		angle := 2 * math.Pi * float64(s.Time.YearDay()) / 365.25
 		row.exceeded, row.det = forecast.EitherExceeded(s, cuts)
-		row.rain = append(append([]float64(nil), rain...), math.Sin(angle), math.Cos(angle))
+		row.rain = covars
 		row.straight = straighten(row.rain)
 		rows = append(rows, row)
 	}
@@ -139,8 +138,8 @@ func straighten(covars []float64) []float64 {
 }
 
 // fitCuts fits the model to every determinand, on the plain rain totals if straight.
-func fitCuts(rows []sample, cuts int, straight bool) []exceedance.Average {
-	fits := make([]exceedance.Average, cuts)
+func fitCuts(site forecast.Site, rows []sample, cuts []forecast.Cut, straight bool) []exceedance.Average {
+	fits := make([]exceedance.Average, len(cuts))
 	for j := range fits {
 		obs := make([]exceedance.CovObservation, len(rows))
 		for i, r := range rows {
@@ -150,7 +149,7 @@ func fitCuts(rows []sample, cuts int, straight bool) []exceedance.Average {
 			}
 			obs[i] = exceedance.CovObservation{LogValue: r.obs[j].LogValue, Censoring: r.obs[j].Censoring, Covars: covars}
 		}
-		fits[j] = exceedance.FitAverage(obs, windows)
+		fits[j] = site.Fit(obs, cuts[j])
 	}
 	return fits
 }
@@ -184,7 +183,7 @@ func plausible(fits exceedance.Average) bool {
 	return true
 }
 
-func score(rows []sample, full []exceedance.Average, cuts []forecast.Cut) []scored {
+func score(site forecast.Site, rows []sample, full []exceedance.Average, cuts []forecast.Cut) []scored {
 	var out []scored
 	fullUsable := allPlausible(full)
 	for i, r := range rows {
@@ -192,7 +191,7 @@ func score(rows []sample, full []exceedance.Average, cuts []forecast.Cut) []scor
 			continue
 		}
 		// A fit the map would not have shown is not scored.
-		fits := fitCuts(rows[:i], len(cuts), false)
+		fits := fitCuts(site, rows[:i], cuts, false)
 		usable := allPlausible(fits)
 		if !usable[0] {
 			continue
@@ -202,7 +201,7 @@ func score(rows []sample, full []exceedance.Average, cuts []forecast.Cut) []scor
 			earlier:  r.rain[windows-1] - r.rain[0],
 			backtest: either(fits, usable, r.rain, cuts),
 			inSample: either(full, fullUsable, r.rain, cuts),
-			straight: either(fitCuts(rows[:i], len(cuts), true), usable, r.straight, cuts),
+			straight: either(fitCuts(site, rows[:i], cuts, true), usable, r.straight, cuts),
 			exceeded: r.exceeded,
 		})
 	}

@@ -1,7 +1,7 @@
 // Command explain demonstrates the attribution layer: for a bathing water it
-// fits the rain + season exceedance model and, for illustrative samples, breaks
-// each P(exceedance) forecast into a baseline plus the push from antecedent rain
-// and from season — the "why" behind a number, computed exactly through the
+// fits the forecast's exceedance model and, for illustrative samples, breaks each
+// P(exceedance) forecast into a baseline plus the pushes from antecedent rain, the
+// season and, on the coast, the tide — the "why" behind a number, computed exactly through the
 // nonlinear link by Shapley attribution (the parts sum to the forecast).
 //
 // This is the explainability proof-of-concept that the stochadex partition
@@ -17,12 +17,10 @@ import (
 	"flag"
 	"fmt"
 	"log"
-	"math"
 	"sort"
 	"time"
 
 	"github.com/umbralcalc/bathing-water-forecaster/internal/bwq"
-	"github.com/umbralcalc/bathing-water-forecaster/internal/catchment"
 	"github.com/umbralcalc/bathing-water-forecaster/internal/exceedance"
 	"github.com/umbralcalc/bathing-water-forecaster/internal/forecast"
 	"github.com/umbralcalc/bathing-water-forecaster/internal/hydro"
@@ -47,11 +45,9 @@ func main() {
 		log.Fatalf("load: %v", err)
 	}
 
-	// Build observations with [rain by window..., sin(doy), cos(doy)] covariates.
 	type row struct {
 		t        time.Time
-		rain     []float64 // totals over 1..window days
-		sin, cos float64
+		covars   []float64 // see forecast.Site.Covariates; the rain windows come first
 		exceeded bool
 		det      bool
 	}
@@ -62,39 +58,40 @@ func main() {
 		if !ok {
 			continue
 		}
-		rain, ok := catchment.AntecedentTotals(site.Rain, s.Time, *window)
+		covars, ok := site.Covariates(s.Time)
 		if !ok {
 			continue
 		}
-		ang := 2 * math.Pi * float64(s.Time.YearDay()) / 365.25
-		sin, cos := math.Sin(ang), math.Cos(ang)
 		exc, det := forecast.Exceeded(s.EColi, *threshold)
-		obs = append(obs, exceedance.CovObservation{LogValue: o.LogValue, Censoring: o.Censoring, Covars: covars(rain, sin, cos)})
-		rows = append(rows, row{s.Time, rain, sin, cos, exc, det})
+		obs = append(obs, exceedance.CovObservation{LogValue: o.LogValue, Censoring: o.Censoring, Covars: covars})
+		rows = append(rows, row{s.Time, covars, exc, det})
 	}
 	if len(obs) < 40 {
 		log.Fatalf("only %d usable samples for %s", len(obs), *point)
 	}
 
 	w := *window
-	fit := exceedance.FitAverage(obs, w)
+	fit := site.Fit(obs, forecast.Cut{Determinand: forecast.EColi, Threshold: *threshold})
 	rainCols := make([]int, w)
 	for k := range rainCols {
 		rainCols[k] = k
 	}
 	features := []exceedance.Feature{{Name: "rain", Cols: rainCols}, {Name: "season", Cols: []int{w, w + 1}}}
-	neutral := make([]float64, w+2) // no rain, average-season day
+	if len(obs[0].Covars) > w+2 {
+		features = append(features, exceedance.Feature{Name: "tide", Cols: []int{w + 2, w + 3}})
+	}
+	neutral := make([]float64, len(obs[0].Covars)) // no rain, average season, mid-tide of usual range
 
 	fmt.Printf("Site %s — %s   (gauge %s, averaging rain windows of 1 to %d days)\n", *point, site.Name, site.Gauge, w)
 	for k, r := range fit {
-		fmt.Printf("Fitted: log E.coli ~ Normal(%.2f + %.4f·levelled(rain%dd) + season, %.2f)\n",
+		fmt.Printf("Fitted: log E.coli ~ Normal(%.2f + %.4f·levelled(rain%dd) + season + tide, %.2f)\n",
 			r.Beta[0], r.Beta[1], k+1, r.Sigma)
 	}
 	base := fit.ExceedanceProb(neutral, *threshold)
 	fmt.Printf("Dry, average-season baseline P(E.coli > %.0f) = %.1f%%\n\n", *threshold, 100*base)
 
 	// Pick illustrative cases: wettest, a typical dry day, and the latest few.
-	sort.Slice(rows, func(i, j int) bool { return rows[i].rain[w-1] > rows[j].rain[w-1] })
+	sort.Slice(rows, func(i, j int) bool { return rows[i].covars[w-1] > rows[j].covars[w-1] })
 	picks := map[int]bool{0: true, 1: true} // two wettest
 	picks[len(rows)/2] = true               // a median-rain day
 	picks[len(rows)-1] = true               // a driest day
@@ -104,25 +101,20 @@ func main() {
 	}
 	sort.Ints(idx)
 
-	fmt.Printf("  %-12s %6s   %9s = %8s + %7s + %7s   %s\n",
-		"date", fmt.Sprintf("rain%dd", w), "P(exc)", "baseline", "rain", "season", "outcome")
+	fmt.Printf("  %-12s %6s   %9s = %8s + %7s + %7s + %7s   %s\n",
+		"date", fmt.Sprintf("rain%dd", w), "P(exc)", "baseline", "rain", "season", "tide", "outcome")
 	for _, i := range idx {
 		r := rows[i]
-		a := fit.AttributeExceedance(covars(r.rain, r.sin, r.cos), neutral, features, *threshold)
-		fmt.Printf("  %-12s %5.1fmm  %8.1f%% = %7.1f%% + %+6.1f%% + %+6.1f%%   %s\n",
-			r.t.Format("2006-01-02"), r.rain[w-1],
-			100*a.Total, 100*a.Baseline, 100*a.Contrib["rain"], 100*a.Contrib["season"],
+		a := fit.AttributeExceedance(r.covars, neutral, features, *threshold)
+		fmt.Printf("  %-12s %5.1fmm  %8.1f%% = %7.1f%% + %+6.1f%% + %+6.1f%% + %+6.1f%%   %s\n",
+			r.t.Format("2006-01-02"), r.covars[w-1],
+			100*a.Total, 100*a.Baseline, 100*a.Contrib["rain"], 100*a.Contrib["season"], 100*a.Contrib["tide"],
 			outcome(r.det, r.exceeded))
 	}
 
-	fmt.Printf("\nReading: each forecast = dry baseline + the push from recent rain + the\n")
-	fmt.Printf("seasonal push (− early/late season, + mid-summer). The three sum exactly to\n")
-	fmt.Printf("P(exceed); rain is the transient driver, baseline the site's structural level.\n")
-}
-
-// covars lays out one sample as exceedance.Average expects: windows, then season.
-func covars(rain []float64, sin, cos float64) []float64 {
-	return append(append([]float64(nil), rain...), sin, cos)
+	fmt.Printf("\nReading: each forecast = dry baseline + the pushes from recent rain, the season\n")
+	fmt.Printf("and the tide (none inland). They sum exactly to P(exceed); rain is the transient\n")
+	fmt.Printf("driver, baseline the site's structural level.\n")
 }
 
 func outcome(det, exceeded bool) string {

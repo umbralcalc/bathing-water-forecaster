@@ -106,10 +106,9 @@ The rain-window comparison above was made before rain's effect levelled off. The
 below keep the straight line, `f(r) = r`.
 
 `forecast`, `exceedance-backtest`, `vs-ea-prediction`, `explain` and
-`export-dashboard` use the average. Only `forecast`, `exceedance-backtest` and
-`vs-ea-prediction` include the tide and the priors (`export-dashboard` writes that model
-too, but nothing reads it yet): the published map, and `calibration`
-and `explain`, which describe it, use rain and season alone, fitted freely at each site. The other analyses, the stochadex partition
+`export-dashboard` use the average, and so does `calibration`. All of them include the
+time of year, the tide and the priors, so the published map shows the same model that
+`forecast` commits. The other analyses, the stochadex partition
 graph and the configs in `cfg/` study a single 2-day model.
 
 - **Censoring is first-class.** Most counts are `< reporting limit`; the likelihood
@@ -166,7 +165,7 @@ from partly-censored data.
 ## Dashboard
 
 The interactive map and the per-site explorer are part of the blog post
-[What is the probability of bathing water pollution across England?](https://umbralcalc.github.io/posts/what_is_the_probability_of_bathing_water_pollution_across_england.html).
+[What is the probability of bathing water bacterial pollution across England?](https://umbralcalc.github.io/posts/what_is_the_probability_of_bathing_water_bacterial_pollution_across_england.html).
 The post computes everything client-side from the fitted coefficients this
 repository exports, so a refit only has to replace one file in the blog's
 repository, `data/bathing-water-forecaster.json`.
@@ -188,10 +187,10 @@ The file holds each site's *E. coli* fit (`fits`) and, where usable, its enteroc
 fit (`entFits`), with their cuts in `threshold` and `entThreshold`. The post takes
 the larger of the two probabilities itself.
 
-It also holds the fits that `forecast` uses (`model` and `entModel`), whose coefficients
-after the intercept are named in `covariates`, and for coastal sites the constants to work
-out the tide at any time (`tide`, a key into `tides`). The post does not read these yet:
-it would need its own copy of the calculation in `internal/tide`.
+The coefficients after the intercept are named in `covariates`. For coastal sites the file
+also has the constants to work out the tide at any time (`tide`, a key into `tides`). The
+post does that itself with a copy of the calculation in `internal/tide`, so change the two
+together.
 
 The post states the rain windows (the last 1, 2 and 3 complete 09:00–09:00 rain days
 before the sample) and averages the three fits itself, so edit it as well if the
