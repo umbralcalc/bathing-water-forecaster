@@ -22,7 +22,8 @@ trust, for every designated site, with the honest result stated up front.
    over-fitting*; more covariates, recency weighting and coefficient pooling each
    recover little or nothing. What does help is not committing to one rain window:
    averaging the 1, 2 and 3-day models improves *E. coli* log-loss by about 3%. So
-   does the **tidal range**, by a further 1.3% at coastal sites.
+   do the **time of year** and, on the coast, the **tidal range**: together they improve
+   log-loss by a further 3.7% at coastal sites.
 2. **One thing genuinely adds out-of-sample skill: a shared regional anomaly,
    inferred by sequential Monte Carlo.** Knowing how the rest of the coast is doing
    *this week* — information a per-site model cannot see — improves a held-out
@@ -46,6 +47,12 @@ independence between them, both on seasons to 2020, where it was chosen, and on
 2021–2026. Where nearly every enterococci count is below the detection limit there
 is no usable fit, and the *E. coli* forecast stands alone.
 
+Because the model predicts the whole distribution of each count, `forecast` also records
+each bacterium's chance of a count above 10 (the usual detection limit), 100, 500 and
+1,000 per 100 ml (`forecast.Levels`). `resolve` and `exceedance-backtest` score them, so
+every sample tests the forecast, not just the rare exceedances. No single predicted count
+is given: the likely range for one sample is too wide for it to mean much.
+
 The forecast is the plain average of three such models per site, which use the rain
 over the last 1, 2 and 3 complete rain days (`exceedance.FitAverage`). Sites really
 do differ in how long rain matters, but exceedances are too rare to learn each
@@ -62,24 +69,34 @@ day averaged 56% when 26% exceeded; it now averages 41%. Of 13 levelling shapes,
 this was one of the two best on seasons to 2020, and it improved log-loss on
 2021–2026 by 1.1% (95% interval 0.2% to 2.4%). `go run ./cmd/calibration` shows what over-prediction is left.
 
-Coastal sites also use the **tidal range** around the sample
-(`tide.RelativeRange`): counts run higher at spring tides than at neaps. The range is
-astronomical, so it is known for any date. One site's record is too short to settle so
-weak an effect, so each site's slope is held towards the typical site's by a prior
-estimated from seasons to 2020. On 2021–2026 this improved log-loss by **1.3%** (95%
-interval 0.1% to 2.4%) at 427 coastal sites, and it helped in all 14 seasons scored; a
-slope fitted freely at each site gained 1.1%, with an interval that includes no gain.
-`go run ./cmd/tide-backtest` reproduces this. The backtest uses the tide at the time of
-the sample. `forecast` has to use the tide at the commit time, because the next sample's
-date is not known, so expect it to gain less the longer the wait for that sample.
+The **time of year** enters as a smooth yearly curve (`forecast.Season`), and coastal
+sites also use the **tidal range** around the sample (`tide.RelativeRange`): counts run
+higher at spring tides than at neaps. Both are known for any date. One site's record is
+too short to settle effects this weak, so each site's are held towards the typical
+site's by priors estimated from seasons to 2020. On 2021–2026, against rain alone:
+
+| log-loss change (95% interval) | coastal, 427 sites | inland |
+|---|---|---|
+| time of year | −2.7% (−3.9% to −1.5%) | −3.5% (−7.3% to −0.1%) |
+| tidal range | −1.3% (−2.4% to −0.1%) | – |
+| both | **−3.7%** (−5.3% to −2.0%) | – |
+
+Together they helped on the coast in all 14 seasons scored, though by almost nothing in
+2013. Inland the evidence is thinner: 1,821 samples, and four of
+the 14 seasons got worse, two of them by more than 5%. Separate levels for each month in
+place of the curve scored 0.6% worse on the coast to 2020 and 0.4% worse after, and a
+curve with a second, half-yearly wave did no better either. A tide slope fitted freely at each site gained 1.1%, with an interval that
+includes no gain. `go run ./cmd/covariate-backtest` reproduces this. The backtest uses the
+tide at the time of the sample. `forecast` has to use the tide at the commit time, because
+the next sample's date is not known, so expect it to gain less the longer the wait.
 
 The rain-window comparison above was made before rain's effect levelled off. The single 2-day analyses
 below keep the straight line, `f(r) = r`.
 
 `forecast`, `exceedance-backtest`, `vs-ea-prediction`, `explain` and
 `export-dashboard` use the average. Only `forecast`, `exceedance-backtest` and
-`vs-ea-prediction` include the tide: the published map, and `calibration` and `explain`,
-which describe it, still use rain and season alone. The other analyses, the stochadex partition
+`vs-ea-prediction` include the tide and the priors: the published map, and `calibration`
+and `explain`, which describe it, use rain and season alone, fitted freely at each site. The other analyses, the stochadex partition
 graph and the configs in `cfg/` study a single 2-day model.
 
 - **Censoring is first-class.** Most counts are `< reporting limit`; the likelihood
@@ -102,9 +119,10 @@ taken. Site counts differ by analysis and are given in the table.
 
 | finding | result |
 |---|---|
-| **Either bacterium** (448 sites, 84,570 samples) | 4.9% exceeded; backtest log-loss **0.163** vs base-rate 0.194 vs "did it rain" 0.209. The *E. coli* forecast alone scores 0.177 on the same outcomes |
-| **Tidal range** (427 coastal sites, 38,638 samples from 2021–2026) | log-loss **0.1640** with it, 0.1662 without |
-| **Calibration, either bacterium** | forecasts under 20% averaged 3.7% and 3.9% exceeded; 20–40%: 27% and 28%; 60–80%: 68% and 59% |
+| **Either bacterium** (448 sites, 84,570 samples) | 4.9% exceeded; backtest log-loss **0.160** vs base-rate 0.194 vs "did it rain" 0.209. The *E. coli* forecast alone scores 0.174 on the same outcomes |
+| **Chance of a count above 10, 100, 500 and 1,000** (448 sites, 84,570 samples) | log-loss 8%, 12%, 15% and 17% lower than the site's own earlier rate for *E. coli*; 9%, 12%, 14% and 18% for enterococci. Forecasts run high in the tail: *E. coli* above 1,000 averaged 1.5% and 0.9% happened |
+| **Time of year and tidal range** (427 coastal sites, 38,638 samples from 2021–2026) | log-loss **0.1601** with both, 0.1662 with rain alone |
+| **Calibration, either bacterium** | forecasts under 20% averaged 3.5% and 3.7% exceeded; 20–40%: 27% and 25%; 60–80%: 68% and 56% |
 | **Censoring matters, invisibly** (437 sites) | ignoring it (~61% censored) barely moves Brier but worsens **log-loss +21.8%** |
 | **Beats the naive baselines** (448 sites) | backtest log-loss **0.083** vs base-rate 0.111 vs "did it rain" 0.120 |
 | **Averaging rain windows** (448 sites) | log-loss **0.0832** vs 0.0875, 0.0847 and 0.0849 for the 1, 2 and 3-day windows alone, on the same 84,571 samples |
@@ -113,14 +131,14 @@ taken. Site counts differ by analysis and are given in the table.
 | **Skill ceiling** (138 sites) | a cross-validated fair oracle scores *worse than climatology* — ~215% of the apparent gap is over-fitting; the model already sits at the attainable frontier |
 | **Regional anomaly (SMC)** (up to 220 sites) | over **48,780 leave-one-out forecasts**, conditioning on the inferred anomaly improves log-loss **−3.1%** |
 
-The first three rows cover both bacteria and include the tide; the rest are *E. coli*
-only, from before it was added. On its own exceedances (4.3% of samples) the
-enterococci fit has a log-loss of 0.148.
+The first four rows cover both bacteria and include the time of year and the tide; the rest are *E. coli*
+only, from before they were added. On its own exceedances (4.3% of samples) the
+enterococci fit has a log-loss of 0.145.
 
 The EA comparison was run before rain's effect was made to level off. Rerun on three
 EA-forecast sites (704 samples), that change left it level: log-loss 0.113 before and
 after, against 0.190 for the EA flag. Counting
-either bacterium at the same sites and samples, it is 0.147 against 0.254 (0.149 once the tide is included), and 21 of 32
+either bacterium at the same sites and samples, it is 0.147 against 0.254 (0.149 once the tide is included, 0.152 with the time of year too), and 21 of 32
 exceedances landed on `normal` days.
 
 Earlier versions of these results used the rainfall total dated with the sample's own
@@ -189,7 +207,7 @@ go run ./cmd/fit-site        -point 04700   # fit one site, print the model
 go run ./cmd/explain         -point 04700   # decompose a forecast (Shapley)
 go run ./cmd/exceedance-backtest -all       # expanding-window backtest vs baselines
 go run ./cmd/exceedance-backtest -cache data/raw/sites  # the same, from the cache
-go run ./cmd/tide-backtest                  # what the tidal range adds (uses the cache)
+go run ./cmd/covariate-backtest             # what time of year and tide add (uses the cache)
 go run ./cmd/fit-tides                      # refit the tidal constants (new sites only)
 go run ./cmd/vs-ea-prediction    -all       # head-to-head vs the EA flag
 go run ./cmd/calibration                    # where it over-predicts, and why (uses the cache)

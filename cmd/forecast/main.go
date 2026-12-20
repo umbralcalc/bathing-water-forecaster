@@ -1,13 +1,14 @@
 // Command forecast commits a calibrated P(exceedance) for every site in a region
 // before its next weekly sample: the probability that E. coli or enterococci
-// exceed their cuts, with each one's own forecast recorded too. It writes an immutable ledger to data/predictions/.
+// exceed their cuts, with each one's own forecast recorded too, along with its chance
+// of exceeding each of forecast.Levels. It writes an immutable ledger to data/predictions/.
 //
 //	forecast -region northumberland -points 04700,04800,04600 -as-of 2025-07-01
 //
 // Everything used to form a commitment — training samples and the antecedent-
 // rainfall covariate — is bounded strictly before the commit time, so a forecast
-// can never see its own outcome. Coastal sites also use the tidal range at the commit
-// time. That is known for any date, but the date of the next sample is not. With -as-of in the past this reproduces a
+// can never see its own outcome. The time of year and, on the coast, the tidal
+// range are those at the commit time. Both are known for any date, but the date of the next sample is not. With -as-of in the past this reproduces a
 // historical commitment for backtesting the loop; with the default (now) it is a
 // live in-season forecast.
 package main
@@ -24,6 +25,7 @@ import (
 	"github.com/umbralcalc/bathing-water-forecaster/internal/forecast"
 	"github.com/umbralcalc/bathing-water-forecaster/internal/hydro"
 	"github.com/umbralcalc/bathing-water-forecaster/internal/siteload"
+	"github.com/umbralcalc/bathing-water-forecaster/internal/tide"
 )
 
 func main() {
@@ -79,8 +81,8 @@ func main() {
 		}
 		rain := covars[:*window]
 		var tidalRange *float64
-		if len(covars) > *window {
-			tidalRange = &covars[*window]
+		if r, coastal := tide.RelativeRange(site.Point, commitTime); coastal {
+			tidalRange = &r
 		}
 
 		components, fewest := fitComponents(site, commitTime, covars, forecast.Cuts(*threshold, *entThreshold))
@@ -106,6 +108,13 @@ func main() {
 		fmt.Printf("  %s  %-28s  %d-day rain %5.1fmm  P(either) = %5.1f%%  (E.coli>%.0f %5.1f%%, enterococci>%.0f %5.1f%%, n=%d)\n",
 			point, trunc(site.Name, 28), *window, rain[len(rain)-1], 100*p,
 			ec.Threshold, 100*ec.PExceed, ent.Threshold, 100*ent.PExceed, ec.TrainN)
+		for _, c := range components {
+			fmt.Printf("         %-12s", c.Determinand)
+			for _, l := range c.Levels {
+				fmt.Printf("  >%.0f %5.1f%%", l.Level, 100*l.PExceed)
+			}
+			fmt.Println()
+		}
 	}
 
 	if len(commit.Predictions) == 0 {
@@ -140,6 +149,7 @@ func fitComponents(site forecast.Site, commitTime time.Time, covars []float64, c
 			Determinand: cut.Determinand,
 			Threshold:   cut.Threshold,
 			PExceed:     fit.ExceedanceProb(covars, cut.Threshold),
+			Levels:      forecast.LevelProbs(fit, covars),
 			TrainN:      len(train),
 			Models:      models,
 		})

@@ -120,6 +120,14 @@ func report(commit forecast.Commit, r forecast.ResolvedLedger) {
 		fmt.Printf("    %.0f–%.0f%%  mean %4.1f%%  →  %4.1f%%  (n=%d)\n",
 			100*b.Lo, 100*b.Hi, 100*b.MeanP, 100*b.Empirical, b.N)
 	}
+	if len(s.Levels) == 0 {
+		return // a ledger written before levels were recorded
+	}
+	fmt.Println("  Chance of a count above each level (mean forecast → observed rate):")
+	for _, l := range s.Levels {
+		fmt.Printf("    %-12s >%-5.0f mean %4.1f%%  →  %4.1f%%  Brier %.4f  log-loss %.4f  (n=%d)\n",
+			l.Determinand, l.Level, 100*l.MeanForecast, 100*l.Empirical, l.MeanBrier, l.MeanLogLoss, l.N)
+	}
 }
 
 func trunc(s string, n int) string {

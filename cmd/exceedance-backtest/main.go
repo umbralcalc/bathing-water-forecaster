@@ -1,5 +1,5 @@
 // Command exceedance-backtest runs an expanding-window, no-leakage backtest of
-// the rain-and-tide exceedance model — the chance that E. coli or enterococci
+// the exceedance model (rain, season and tide) — the chance that E. coli or enterococci
 // exceed their cuts — and scores it against the two baselines
 // that set the bar: a per-site seasonal base rate, and the naive "did it
 // rain recently" rule.
@@ -14,7 +14,8 @@
 // against the sample's own censoring-resolved outcome. The same eligible samples
 // score every method, so the comparison is apples-to-apples. The model averages
 // rain windows of 1 to -window days; each window is also scored on its own, as is
-// each bacterium.
+// each bacterium. Each bacterium's chance of exceeding every one of forecast.Levels is
+// scored too, against how often the site's earlier samples did.
 package main
 
 import (
@@ -47,6 +48,7 @@ type row struct {
 
 // count is one determinand's reading in a sample.
 type count struct {
+	raw                   bwq.Count
 	obs                   exceedance.Observation
 	present               bool
 	exceeded, determinate bool
@@ -123,6 +125,8 @@ func main() {
 		pooled.model = append(pooled.model, s.model...)
 		pooled.base = append(pooled.base, s.base...)
 		pooled.rain = append(pooled.rain, s.rain...)
+		pooled.levels = append(pooled.levels, s.levels...)
+		pooled.levelBase = append(pooled.levelBase, s.levelBase...)
 		for k := range pooled.windows {
 			pooled.windows[k] = append(pooled.windows[k], s.windows[k]...)
 		}
@@ -144,6 +148,7 @@ type siteScores struct {
 	windows           [][]forecast.Resolution // each rain window on its own
 	single            [][]forecast.Resolution // each determinand's forecast, against the same outcome
 	own               [][]forecast.Resolution // each determinand's forecast, against its own outcome
+	levels, levelBase []forecast.LevelResult  // the model and the site's earlier rate, at each level
 }
 
 func newScores(windows, cuts int) siteScores {
@@ -165,6 +170,7 @@ func backtestSite(site forecast.Site, cuts []forecast.Cut, minTrain int, wetCut 
 	for _, s := range site.Samples {
 		counts := make([]count, len(cuts))
 		for j, c := range cuts {
+			counts[j].raw = c.Count(s)
 			counts[j].obs, counts[j].present = exceedance.ObservationFromCount(c.Count(s))
 			counts[j].exceeded, counts[j].determinate = forecast.Exceeded(c.Count(s), c.Threshold)
 		}
@@ -180,6 +186,10 @@ func backtestSite(site forecast.Site, cuts []forecast.Cut, minTrain int, wetCut 
 
 	train := make([][]exceedance.CovObservation, len(cuts))
 	var detN, detExc, wetN, wetExc, dryN, dryExc int
+	past := make([][]tally, len(cuts)) // by cut and level
+	for j := range past {
+		past[j] = make([]tally, len(forecast.Levels))
+	}
 
 	for _, cur := range rows {
 		// Evaluate the target using only priors, before folding it in.
@@ -194,6 +204,8 @@ func backtestSite(site forecast.Site, cuts []forecast.Cut, minTrain int, wetCut 
 					own := append([]float64{exceedance.RainEffect(cur.covars[k])}, cur.covars[site.WindowDays:]...)
 					pWindow[k] = forecast.EitherProb(pWindow[k], r.ExceedanceProb(own, c.Threshold))
 				}
+				out.levels = append(out.levels, forecast.SettleLevels(c.Determinand, forecast.LevelProbs(fit, cur.covars), cur.counts[j].raw)...)
+				out.levelBase = append(out.levelBase, forecast.SettleLevels(c.Determinand, pastRates(past[j]), cur.counts[j].raw)...)
 				out.single[j] = append(out.single[j], resolution(p, cur.exceeded))
 				if cur.counts[j].determinate {
 					out.own[j] = append(out.own[j], resolution(p, cur.counts[j].exceeded))
@@ -218,6 +230,11 @@ func backtestSite(site forecast.Site, cuts []forecast.Cut, minTrain int, wetCut 
 						LogValue: c.obs.LogValue, Censoring: c.obs.Censoring, Covars: cur.covars,
 					})
 				}
+				for l, level := range forecast.Levels {
+					if exc, ok := forecast.Exceeded(c.raw, level); ok {
+						past[j][l].add(exc)
+					}
+				}
 			}
 		}
 		if cur.rainOK && cur.determinate {
@@ -237,6 +254,28 @@ func backtestSite(site forecast.Site, cuts []forecast.Cut, minTrain int, wetCut 
 				}
 			}
 		}
+	}
+	return out
+}
+
+// tally counts a site's earlier samples and how many of them exceeded a level.
+type tally struct{ n, exceeded int }
+
+func (t *tally) add(exceeded bool) {
+	t.n++
+	if exceeded {
+		t.exceeded++
+	}
+}
+
+// pastRates is the baseline for the levels: how often the site's earlier samples
+// exceeded each one. Half a sample is added either way, because many sites have never
+// exceeded the highest levels and a forecast of exactly zero would score absurdly badly
+// the first time one did.
+func pastRates(past []tally) []forecast.LevelProb {
+	out := make([]forecast.LevelProb, len(past))
+	for i, t := range past {
+		out[i] = forecast.LevelProb{Level: forecast.Levels[i], PExceed: (float64(t.exceeded) + 0.5) / (float64(t.n) + 1)}
 	}
 	return out
 }
@@ -299,6 +338,14 @@ func report(cuts []forecast.Cut, nSites int, s siteScores) {
 	for j, c := range cuts {
 		so := forecast.Aggregate(s.own[j])
 		fmt.Printf("  %-16s %8.4f %9.4f  (n=%d, %.1f%% exceeded)\n", c.Determinand, so.MeanBrier, so.MeanLogLoss, so.N, 100*so.BaseRate)
+	}
+
+	fmt.Println("\n  Each bacterium's chance of a count above each level, against the site's earlier rate:")
+	fmt.Printf("  %-12s %6s %9s %9s %9s %9s %8s %9s\n", "", "level", "forecast", "observed", "logloss", "site rate", "Brier", "site rate")
+	base := forecast.ScoreLevels(s.levelBase) // the same samples and levels, in the same order
+	for i, l := range forecast.ScoreLevels(s.levels) {
+		fmt.Printf("  %-12s %6s %8.1f%% %8.1f%% %9.4f %9.4f %8.4f %9.4f\n", l.Determinand, fmt.Sprintf(">%.0f", l.Level),
+			100*l.MeanForecast, 100*l.Empirical, l.MeanLogLoss, base[i].MeanLogLoss, l.MeanBrier, base[i].MeanBrier)
 	}
 
 	fmt.Printf("\n  Brier skill of model vs base-rate: %+.3f\n", skill(sm.MeanBrier, sb.MeanBrier))

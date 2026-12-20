@@ -26,7 +26,7 @@ import (
 // ModelParams records the fitted single-site model behind a prediction, so a
 // commitment is fully reproducible from the ledger.
 type ModelParams struct { // one per rain window
-	Beta  []float64 `json:"beta"` // intercept, slope on exceedance.RainEffect(rain), then on the coast slope on tide.RelativeRange
+	Beta  []float64 `json:"beta"` // intercept, then slopes on exceedance.RainEffect(rain), Season and, on the coast, tide.RelativeRange
 	Sigma float64   `json:"sigma"`
 }
 
@@ -35,6 +35,7 @@ type Component struct {
 	Determinand string        `json:"determinand"`
 	Threshold   float64       `json:"threshold"`
 	PExceed     float64       `json:"pExceed"`
+	Levels      []LevelProb   `json:"levels,omitempty"` // the same forecast at each of Levels
 	TrainN      int           `json:"trainN"`
 	Models      []ModelParams `json:"models"` // one per window; PExceed is their mean
 }
@@ -147,6 +148,8 @@ type Resolution struct {
 	Exceeded   bool       `json:"exceeded"`
 	Brier      float64    `json:"brier"`
 	LogLoss    float64    `json:"logLoss"`
+
+	Levels []LevelResult `json:"levels,omitempty"`
 }
 
 // Exceeded reports whether a count exceeds threshold, honouring censoring. The
@@ -190,9 +193,11 @@ func Resolve(p Prediction, s Site) (Resolution, bool) {
 		return Resolution{}, false
 	}
 	readings := make([]Reading, len(p.Components))
+	var levels []LevelResult
 	for i, c := range p.Cuts() {
 		count := c.Count(sample)
 		readings[i] = Reading{c.Determinand, count.Value, count.Censoring.String()}
+		levels = append(levels, SettleLevels(c.Determinand, p.Components[i].Levels, count)...)
 	}
 	y := boolToFloat(exceeded)
 	return Resolution{
@@ -202,6 +207,7 @@ func Resolve(p Prediction, s Site) (Resolution, bool) {
 		Exceeded:   exceeded,
 		Brier:      (p.PExceed - y) * (p.PExceed - y),
 		LogLoss:    logLoss(p.PExceed, exceeded),
+		Levels:     levels,
 	}, true
 }
 
@@ -214,6 +220,8 @@ type Score struct {
 	MeanLogLoss     float64 `json:"meanLogLoss"`
 	BrierSkill      float64 `json:"brierSkillScore"` // vs the base-rate forecast
 	ReliabilityBins []Bin   `json:"reliabilityBins"`
+
+	Levels []LevelScore `json:"levels,omitempty"`
 }
 
 // Bin is one point of the reliability curve.
@@ -233,12 +241,14 @@ func Aggregate(rs []Resolution) Score {
 		return sc
 	}
 	var sumBrier, sumLog float64
+	var levels []LevelResult
 	for _, r := range rs {
 		if r.Exceeded {
 			sc.Exceedances++
 		}
 		sumBrier += r.Brier
 		sumLog += r.LogLoss
+		levels = append(levels, r.Levels...)
 	}
 	sc.BaseRate = float64(sc.Exceedances) / float64(sc.N)
 	sc.MeanBrier = sumBrier / float64(sc.N)
@@ -250,6 +260,7 @@ func Aggregate(rs []Resolution) Score {
 		sc.BrierSkill = 1 - sc.MeanBrier/baseBrier
 	}
 	sc.ReliabilityBins = reliability(rs, 5)
+	sc.Levels = ScoreLevels(levels)
 	return sc
 }
 

@@ -22,12 +22,12 @@ func seasonSite(point string) Site {
 	return s
 }
 
-func TestTideIsACovariateOnlyOnTheCoast(t *testing.T) {
+func TestCovariatesIncludeSeasonAndOnTheCoastTide(t *testing.T) {
 	cut := Cuts(500, 200)[0]
 	for _, c := range []struct {
 		point  string
-		covars int // two rain windows, and the tide if any
-	}{{"41900", 3}, {"11940", 2}} { // St Annes North; the Serpentine
+		covars int // two rain windows, two for season, and the tide if any
+	}{{"41900", 5}, {"11940", 4}} { // St Annes North; the Serpentine
 		site := seasonSite(c.point)
 		obs := site.TrainingSet(at("2025-08-20"), cut)
 		x, ok := site.Covariates(at("2025-08-20"))
@@ -35,7 +35,7 @@ func TestTideIsACovariateOnlyOnTheCoast(t *testing.T) {
 			t.Fatalf("%s: %d covariates now, %d training samples; want %d covariates in each", c.point, len(x), len(obs), c.covars)
 		}
 		fit := site.Fit(obs, cut)
-		if got := len(fit[0].Beta); got != c.covars { // intercept, own rain window, tide
+		if got := len(fit[0].Beta); got != c.covars { // intercept, own rain window, season, tide
 			t.Errorf("%s: %d coefficients, want %d", c.point, got, c.covars)
 		}
 		if p := fit.ExceedanceProb(x, cut.Threshold); !(p >= 0 && p < 0.5) {
