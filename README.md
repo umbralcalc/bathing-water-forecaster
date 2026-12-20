@@ -14,13 +14,17 @@ trust, for every designated site, with the honest result stated up front.
 
 ## The honest headline
 
-1. **The per-site forecast is at its attainable skill ceiling.** Exceedances are
+1. **The per-site forecast is close to what its own inputs can give, but that is not the
+   limit of what can be forecast.** Exceedances are
    rare (~5% of samples, ~2% for *E. coli* alone) and the truth is observed only weekly and heavily
    censored, so the predictable signal is small and mostly captured by one
    covariate — recent rainfall. A cross-validated "fair oracle" shows
    the apparent gap to a perfect-hindsight model is mostly *unattainable
    over-fitting*; more covariates, recency weighting and coefficient pooling each
-   recover little or nothing. What does help is not committing to one rain window:
+   recover little or nothing. Better inputs are another matter: the EA's warnings, which
+   also use wind, sunlight and the time of day, [catch more
+   exceedances](#against-the-eas-own-warnings) than this model can from the rain known
+   when they are issued. What also helps is not committing to one rain window:
    averaging the 1, 2 and 3-day models improves *E. coli* log-loss by about 3%. So
    do the **time of year** and, on the coast, the **tide**: together they improve
    log-loss by a further 5.5% at coastal sites when the hour is known, 4.1% when not.
@@ -138,20 +142,48 @@ taken. Site counts differ by analysis and are given in the table.
 | **Censoring matters, invisibly** (437 sites) | ignoring it (~61% censored) barely moves Brier but worsens **log-loss +21.8%** |
 | **Beats the naive baselines** (448 sites) | backtest log-loss **0.083** vs base-rate 0.111 vs "did it rain" 0.120 |
 | **Averaging rain windows** (448 sites) | log-loss **0.0832** vs 0.0875, 0.0847 and 0.0849 for the 1, 2 and 3-day windows alone, on the same 84,571 samples |
-| **vs the EA flag** (4 EA-forecast sites, 905 samples) | about level on Brier (0.022 vs 0.023), **better on log-loss (0.091 vs 0.148)**; 13 of 22 exceedances landed on days the EA called `normal` |
+| **vs the EA's warnings** (196 EA-forecast sites, 18,479 samples) | the EA warned of 32% of exceedances; with as many warnings this model catches 30%, or **25% using only the rain known before the EA issues**. [Details below](#against-the-eas-own-warnings) |
 | **Pooling** (422 sites) | neutral for data-rich sites, helps the sparse ones very slightly (log-loss 0.149 → 0.148) |
-| **Skill ceiling** (138 sites) | a cross-validated fair oracle scores *worse than climatology* — ~215% of the apparent gap is over-fitting; the model already sits at the attainable frontier |
+| **Skill ceiling** (138 sites) | a cross-validated fair oracle scores *worse than climatology* — ~215% of the apparent gap is over-fitting. This is the limit for rain and season fitted site by site, not for forecasting in general |
 | **Regional anomaly (SMC)** (up to 220 sites) | over **48,780 leave-one-out forecasts**, conditioning on the inferred anomaly improves log-loss **−3.1%** |
 
-The first four rows cover both bacteria and include the time of year and the tide; the rest are *E. coli*
-only, from before they were added. On its own exceedances (4.3% of samples) the
+The first four rows cover both bacteria and include the time of year and the tide, as does the
+comparison with the EA; the rest are *E. coli* only, from before they were added. On its own exceedances (4.3% of samples) the
 enterococci fit has a log-loss of 0.143.
 
-The EA comparison was run before rain's effect was made to level off. Rerun on three
-EA-forecast sites (704 samples), that change left it level: log-loss 0.113 before and
-after, against 0.190 for the EA flag. Counting
-either bacterium at the same sites and samples, it is 0.147 against 0.254, and the same with the time of year and the tide included (0.152 without the tide level), and 21 of 32
-exceedances landed on `normal` days.
+### Against the EA's own warnings
+
+`go run ./cmd/ea-verification` checks every pollution risk warning the EA issued before a
+sample in 2021–2026, at the 196 sites it forecasts (18,479 samples). It replaces an earlier
+comparison at four sites, which was too small and made this model look better than it is.
+
+| | *E. coli* > 500 or enterococci > 200 | enterococci > 63, where the EA warns |
+|---|---|---|
+| samples that exceeded | 1,203 | 3,207 |
+| exceedances the EA warned of | **32.1%** | **22.1%** |
+| EA warnings followed by an exceedance | 34.4% | 63.1% |
+| this model, given as many warnings | 29.8% (−2.2 points, −5.2 to +0.8) | 22.4% (+0.3, −0.9 to +1.5) |
+| the same, with only the rain known at 07:30 | 25.1% (−7.0, −10.7 to −3.7) | 20.6% (−1.5, −2.8 to −0.1) |
+
+Brackets are the difference from the EA, with 95% intervals over whole weeks. The EA issues at
+about 08:40, so the last row is the fairer test: **as a warning, this model is worse than
+the EA's.** It sees one rain gauge, the season and the tide; the EA's also uses wind,
+sunlight and the time of day.
+
+What it does offer:
+
+- **It adds to the EA's forecast.** Combined with the warning and each site's past rate, it
+  improves log-loss on 2024–2026 by 9.0%, or 4.0% with only the rain known at 07:30 (2.3%
+  to 5.6%). Since May 2024 the EA has also published the count it predicts, which ranks
+  samples as well as this model does (AUC 0.807 and 0.812; 0.747 at 07:30). Combined with
+  that count, the gain is 4.2%, or 1.9% at 07:30 (0.8% to 2.9%).
+- **It covers the sites the EA does not forecast.** At 270 such sites in 2024–2026, a cutoff
+  set on 2021–2023 warned on 8.4% of samples, caught 52% of the 490 exceedances and was right 28%
+  of the time. Much of that is knowing which sites are often bad: the past rate alone
+  caught 51% by warning on 11.2%. Where the past rate is under 10%, the model caught
+  25% and was right 17% of the time.
+
+All of this is judged only on days when a sample was taken.
 
 Earlier versions of these results used the rainfall total dated with the sample's own
 day, most of which falls after the sample, and included readings from a faulty gauge.
@@ -185,7 +217,9 @@ happens when a run is throttled. `make data-refresh` forces a full refetch;
 
 The file holds each site's *E. coli* fit (`fits`) and, where usable, its enterococci
 fit (`entFits`), with their cuts in `threshold` and `entThreshold`. The post takes
-the larger of the two probabilities itself.
+the larger of the two probabilities itself. `levels` lists the other counts to give each
+bacterium's chance of exceeding: the same fits give them, with the level in place of the
+cut. The post shows them in its site panel and offers them on the map.
 
 The coefficients after the intercept are named in `covariates`. For coastal sites the file
 also has the constants to work out the tide at any time (`tide`, a key into `tides`). The
@@ -226,7 +260,8 @@ go run ./cmd/exceedance-backtest -all       # expanding-window backtest vs basel
 go run ./cmd/exceedance-backtest -cache data/raw/sites  # the same, from the cache
 go run ./cmd/covariate-backtest             # what time of year and tide add (uses the cache)
 go run ./cmd/fit-tides                      # refit the tidal constants (new sites only)
-go run ./cmd/vs-ea-prediction    -all       # head-to-head vs the EA flag
+go run ./cmd/ea-verification                # how well the EA's warnings work, and this model beside them
+go run ./cmd/vs-ea-prediction    -all       # the older comparison, with the flag as a probability
 go run ./cmd/calibration                    # where it over-predicts, and why (uses the cache)
 go run ./cmd/censoring-ablation  -all       # cost of ignoring censoring
 go run ./cmd/skill-ceiling       -all       # predictable vs irreducible skill
@@ -262,8 +297,9 @@ SOURCES.md  README.md
 
 ## Limitations
 
-Sampling-limited — skill is capped by weekly, censored, rare-event observation,
-and the model over-predicts in its rare high-probability forecasts. The usable
+Skill is limited by weekly, censored, rare-event observation, and by inputs that leave out
+wind, sunlight, river flow and storm overflows. As a warning it is worse than the EA's where
+the EA forecasts. The model also over-predicts in its rare high-probability forecasts. The usable
 record starts in 2012: earlier samples have no *E. coli* count. The cuts (*E. coli* > 500, enterococci > 200) are
 working single-sample cut-offs, not statutory limits, since the legal standards are
 percentiles over many samples and differ for inland waters (see

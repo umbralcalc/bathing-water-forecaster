@@ -33,6 +33,31 @@ func TestParseRiskPredictions(t *testing.T) {
 	if p.Level != RiskNormal && p.Level != RiskIncreased && p.Level != RiskUnknown {
 		t.Errorf("unexpected risk level %v", p.Level)
 	}
+	if p.PredictedIE == nil || *p.PredictedIE != 13.868 {
+		t.Errorf("predicted enterococci = %v, want 13.868", p.PredictedIE)
+	}
+	if !p.Forecast() || p.Warning() {
+		t.Errorf("%q should be a forecast without a warning", p.Comment)
+	}
+}
+
+func TestWarningExcludesIncidents(t *testing.T) {
+	for _, c := range []struct {
+		level             RiskLevel
+		comment           string
+		warning, forecast bool
+	}{
+		{RiskIncreased, "Advice against bathing: pollution risk warning", true, true},
+		{RiskIncreased, "Risk of reduced water quality due to sewage", false, false},
+		{RiskIncreased, "Advice against bathing: pollution incident", false, false},
+		{RiskNormal, "No warnings in place", false, true},
+		{RiskNormal, "No pollution incidents reported", false, false},
+	} {
+		p := RiskPrediction{Level: c.level, Comment: c.comment}
+		if p.Warning() != c.warning || p.Forecast() != c.forecast {
+			t.Errorf("%q: warning %v, forecast %v; want %v, %v", c.comment, p.Warning(), p.Forecast(), c.warning, c.forecast)
+		}
+	}
 }
 
 func TestParseRiskLevel(t *testing.T) {

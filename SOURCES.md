@@ -139,33 +139,40 @@ point or page, not by year).
 ## 2. Incumbent baseline — EA RiskPrediction (PRF) ✅
 
 The official daily short-term pollution-risk flag. Used **only** as a head-to-head
-comparison baseline (`cmd/vs-ea-prediction`), never as a model input.
+comparison baseline (`cmd/ea-verification`, `cmd/vs-ea-prediction`), never as a model input.
 
 `GET /doc/bathing-water-quality/stp-risk-prediction.json` (ELDA, same platform).
 Per-site filter `?stp_samplingPoint.samplePointNotation=04700` (dotted-path, as on
 the sample feed). Item fields: `stp_samplingPoint` (flat URI, point notation in the
 trailing segment), `riskLevel` (`def/bwq-stp/{normal,increased,unknown}`),
 `predictedOn` (the forecast day), `publishedAt` (disambiguates re-issues for a day),
-`prfOriginType` (`PRF_PROVIDED`/`NON_PRF_SITE`/null).
+`prfOriginType` (`PRF_PROVIDED`/`NON_PRF_SITE`/null),
+`comment` (the public advice) and `dailyGmie` (the predicted count).
 
-**Coverage (verified).** Cadence is **daily, 2013→2025**. Across a
-1000-row recent scan: ~5% `increased`, the rest `normal`. `prfOriginType` is
-**unreliable historically** (null on most older rows), so the dependable signal for
-"is this site actually EA-forecast" is whether it has any `increased` flags. In a
-7-site cluster only **3 were EA-forecast** (Seaton Sluice, Blyth, Spittal); 4
-(Whitley Bay, Amble, Bamburgh, Great Yarmouth) had **no** `increased` flag ever —
-concrete evidence for the "all designated sites, not only PRF ones" gap the project
-occupies. Notably the EA forecasts Spittal heavily (181 `increased`) despite its
-weak local rain association, while it does **not** forecast Whitley Bay, which has a
-strong one.
+**Coverage (verified).** Cadence is **daily, 2013→2026**. `prfOriginType` is null on most
+older rows, so use `comment` to tell whether a site is EA-forecast: forecast sites say "No
+warnings in place", the others "No pollution incidents reported"
+(`bwq.RiskPrediction.Forecast`). On that test the EA forecast 196 sites with scored
+samples in 2021–2026. Looking for `increased` flags instead misses forecast sites
+in seasons without a warning, and with them the exceedances the EA missed.
 
-**Head-to-head result (4 EA-forecast sites, 902 matched samples, 2.4% exceedance):**
-the EA flag discriminates well (21% exceedance on `increased` days vs 2% on `normal`).
-Scored out-of-sample, the calibrated model is level on Brier (0.0232 vs 0.0234) and
-**clearly better on log-loss** (0.093 vs 0.149), because 13 of 22 exceedances occurred
-on days the EA called `normal` — within-`normal` variation the continuous rainfall
-model captures and a binary flag cannot. With only 22 exceedances this is indicative,
-not conclusive.
+**`increased` is not always a forecast (verified).** Sewage, oil, algae and other incidents
+raise it too. Only the comment "Advice against bathing: pollution risk warning" is a forecast
+(`bwq.RiskPrediction.Warning`).
+
+**The predicted count is published (verified).** Since 21 May 2024, rows at forecast sites
+carry `dailyGmie`, the enterococci count the EA's model predicts (the name suggests a
+daily geometric mean). Of 75,770 such rows, all 5,593 with a warning are above 63 and all
+70,177 without one are below it. That matches the published description of a 63 cfu/100 ml
+cutoff, fitted by multiple linear regression on rain, wind, UV, tide and time
+([Krupska et al. 2024](https://doi.org/10.1002/wat2.1718)).
+
+**Timing.** Forecasts are published at about 08:40, so count only what was issued before the sample.
+
+**How well the warnings work.** `cmd/ea-verification` checks them at every site; the results
+are in the [README](README.md#against-the-eas-own-warnings). We found no published check of
+this kind by the EA. An earlier comparison here, at four sites with 22 exceedances, suggested that this
+model clearly beat the flag. That did not hold up nationally.
 
 ---
 

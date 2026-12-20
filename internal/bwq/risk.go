@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -38,12 +39,29 @@ type RiskPrediction struct {
 	Level       RiskLevel
 	PublishedAt time.Time // disambiguates multiple issues for one date
 	PRFType     string    // "PRF_PROVIDED", "NON_PRF_SITE", or "" (historical rows)
+	Comment     string    // the advice shown to the public
+	// PredictedIE is the enterococci count per 100 ml the EA's model predicts, or nil
+	// where none is published: at sites without a forecast, and before 2024.
+	PredictedIE *float64
+}
+
+// Warning reports whether this is a pollution risk forecast warning. An increased level
+// alone is not enough: sewage, oil and algae incidents raise it as well.
+func (p RiskPrediction) Warning() bool {
+	return p.Level == RiskIncreased && strings.Contains(strings.ToLower(p.Comment), "pollution risk warning")
+}
+
+// Forecast reports whether the EA was forecasting the site when it issued this. Sites
+// without a forecast say "No pollution incidents reported" in place of "No warnings in place".
+func (p RiskPrediction) Forecast() bool {
+	return p.Warning() || strings.HasPrefix(strings.ToLower(p.Comment), "no warnings in place")
 }
 
 // RiskPredictions returns the EA risk-prediction history for one sampling point.
 func (c *Client) RiskPredictions(ctx context.Context, samplePoint string) ([]RiskPrediction, error) {
 	q := url.Values{}
 	q.Set(stpSamplePointFilter, samplePoint)
+	q.Set("_sort", "-predictedOn") // a fixed order, so that pages neither overlap nor skip
 
 	var out []RiskPrediction
 	err := c.paginate(ctx, pathRiskPrediction, q, func(item json.RawMessage) error {
@@ -74,6 +92,10 @@ type rawRisk struct {
 		Value eldaString `json:"_value"`
 	} `json:"publishedAt"`
 	PRFOriginType eldaString `json:"prfOriginType"`
+	Comment       struct {
+		Value eldaString `json:"_value"`
+	} `json:"comment"`
+	DailyGMIE *float64 `json:"dailyGmie"`
 }
 
 func (r rawRisk) toRiskPrediction() RiskPrediction {
@@ -85,6 +107,8 @@ func (r rawRisk) toRiskPrediction() RiskPrediction {
 		Level:       parseRiskLevel(string(r.RiskLevel)),
 		PublishedAt: pub,
 		PRFType:     string(r.PRFOriginType),
+		Comment:     string(r.Comment.Value),
+		PredictedIE: r.DailyGMIE,
 	}
 }
 
