@@ -8,7 +8,8 @@
 // Everything used to form a commitment — training samples and the antecedent-
 // rainfall covariate — is bounded strictly before the commit time, so a forecast
 // can never see its own outcome. The time of year and, on the coast, the tidal
-// range are those at the commit time. Both are known for any date, but the date of the next sample is not. With -as-of in the past this reproduces a
+// range are those at the commit time. Both are known for any date, but the date of the next sample is not. Nor is
+// its hour, so the forecast is averaged over the tide levels at the usual sampling hours. With -as-of in the past this reproduces a
 // historical commitment for backtesting the loop; with the default (now) it is a
 // live in-season forecast.
 package main
@@ -25,7 +26,6 @@ import (
 	"github.com/umbralcalc/bathing-water-forecaster/internal/forecast"
 	"github.com/umbralcalc/bathing-water-forecaster/internal/hydro"
 	"github.com/umbralcalc/bathing-water-forecaster/internal/siteload"
-	"github.com/umbralcalc/bathing-water-forecaster/internal/tide"
 )
 
 func main() {
@@ -74,15 +74,15 @@ func main() {
 		}
 		point := tgt.Notation
 
-		covars, ok := site.Covariates(commitTime)
+		covars, ok := site.CovariatesAhead(commitTime)
 		if !ok {
 			log.Printf("skip %s (%s): no rainfall coverage for the commit window", point, site.Name)
 			continue
 		}
-		rain := covars[:*window]
+		rain := covars[0][:*window]
 		var tidalRange *float64
-		if r, coastal := tide.RelativeRange(site.Point, commitTime); coastal {
-			tidalRange = &r
+		if levels := forecast.TideLevels(point, commitTime); levels != nil {
+			tidalRange = &covars[0][*window+2] // after the rain and the season
 		}
 
 		components, fewest := fitComponents(site, commitTime, covars, forecast.Cuts(*threshold, *entThreshold))
@@ -102,6 +102,7 @@ func main() {
 			WindowDays:       *window,
 			AntecedentRainMM: rain,
 			TidalRange:       tidalRange,
+			TideLevels:       forecast.TideLevels(point, commitTime),
 			Gauge:            site.Gauge,
 			Components:       components,
 		})
@@ -131,7 +132,7 @@ func main() {
 // fitComponents fits and forecasts each determinand from samples and covariates
 // strictly before the commit time, so there is no leakage. fewest is the smallest
 // training set; below two samples nothing is fitted.
-func fitComponents(site forecast.Site, commitTime time.Time, covars []float64, cuts []forecast.Cut) (out []forecast.Component, fewest int) {
+func fitComponents(site forecast.Site, commitTime time.Time, covars [][]float64, cuts []forecast.Cut) (out []forecast.Component, fewest int) {
 	for i, cut := range cuts {
 		train := site.TrainingSet(commitTime, cut)
 		if i == 0 || len(train) < fewest {
@@ -148,8 +149,8 @@ func fitComponents(site forecast.Site, commitTime time.Time, covars []float64, c
 		out = append(out, forecast.Component{
 			Determinand: cut.Determinand,
 			Threshold:   cut.Threshold,
-			PExceed:     fit.ExceedanceProb(covars, cut.Threshold),
-			Levels:      forecast.LevelProbs(fit, covars),
+			PExceed:     forecast.MeanProb(fit, covars, cut.Threshold),
+			Levels:      forecast.LevelProbs(fit, covars...),
 			TrainN:      len(train),
 			Models:      models,
 		})

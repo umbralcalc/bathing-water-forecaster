@@ -1,10 +1,12 @@
-// Command covariate-backtest measures what the time of year and the tidal range add to
+// Command covariate-backtest measures what the time of year and the tide add to
 // the rain in the site forecast, by running the expanding-window backtest with and
 // without them on identical samples. Coastal and inland sites are reported separately.
 //
 // Their effects are held towards a typical site's by priors, estimated from seasons up
 // to -choose-to only, so the later seasons are a clean test and are reported apart. The
-// tide is also tried with its slope fitted freely at each site.
+// tidal range is also tried with its slope fitted freely at each site, and the tide level
+// also as a forecast must use it when the hour of the sample is unknown: averaged over
+// the usual sampling hours.
 //
 //	covariate-backtest
 package main
@@ -33,27 +35,35 @@ import (
 const (
 	colSin = iota
 	colCos
-	colTide
+	colRange
+	colLevel
 	nShared
 )
 
 // method is one version of the model: the shared columns it uses, and whether their
-// slopes are left to each site's own data.
+// slopes are left to each site's own data. With anyHour it is the previous method's fit,
+// forecasting without the hour of the sample.
 type method struct {
-	name string
-	cols []int
-	free bool
+	name    string
+	cols    []int
+	free    bool
+	anyHour bool
 }
 
 var methods = [nMethods]method{
 	{name: "rain only"},
-	{name: "tide, free", cols: []int{colTide}, free: true},
-	{name: "tide", cols: []int{colTide}},
+	{name: "range, free", cols: []int{colRange}, free: true},
+	{name: "range", cols: []int{colRange}},
 	{name: "season", cols: []int{colSin, colCos}},
-	{name: "season+tide", cols: []int{colSin, colCos, colTide}},
+	{name: "season+range", cols: []int{colSin, colCos, colRange}},
+	{name: "+level", cols: []int{colSin, colCos, colRange, colLevel}},
+	{name: "+level, any hour", cols: []int{colSin, colCos, colRange, colLevel}, anyHour: true},
 }
 
-const nMethods = 5
+const (
+	nMethods  = 7
+	withRange = 4 // the method that the tide level is added to
+)
 
 // covars picks a method's covariates for one rain window: the levelled rain, then its
 // shared columns.
@@ -78,6 +88,7 @@ type scored struct {
 type sample struct {
 	raw    bwq.Sample
 	covars []float64
+	levels []float64 // the tide level at each usual sampling hour that day
 }
 
 func main() {
@@ -118,7 +129,7 @@ func main() {
 	for j, c := range cuts {
 		for m, v := range methods {
 			priors[j][m] = make([][]exceedance.Prior, *window)
-			if v.free || len(v.cols) == 0 {
+			if v.free || v.anyHour || len(v.cols) == 0 {
 				continue
 			}
 			priors[j][m] = estimatePriors(coastal, c, v, *window, *chooseTo, *minTrain)
@@ -160,10 +171,10 @@ func usable(s forecast.Site) []sample {
 		if !ok {
 			continue
 		}
-		shared := make([]float64, nShared)
-		shared[colSin], shared[colCos] = forecast.Season(sm.Time)
-		shared[colTide], _ = tide.RelativeRange(s.Point, sm.Time) // 0 inland, so ignored there
-		out = append(out, sample{sm, append(rain, shared...)})
+		all, _ := s.Covariates(sm.Time)
+		shared := make([]float64, nShared) // the tide is 0 inland, so ignored there
+		copy(shared, all[s.WindowDays:])
+		out = append(out, sample{sm, append(rain, shared...), forecast.TideLevels(s.Point, sm.Time)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].raw.Time.Before(out[j].raw.Time) })
 	return out
@@ -245,13 +256,19 @@ func backtest(samples []sample, cuts []forecast.Cut, priors [][nMethods][][]exce
 			ready = ready && len(train[j]) >= minTrain
 		}
 		if det && ready {
-			r := scored{t: s.raw.Time, tide: s.covars[window+colTide], exceeded: exc}
+			r := scored{t: s.raw.Time, tide: s.covars[window+colRange], exceeded: exc}
 			for j, c := range cuts {
 				var p [nMethods]float64
+				fits := make([]exceedance.Regression, window)
 				for m, v := range methods {
-					for k := 0; k < window; k++ {
-						fit := exceedance.FitRegressionPrior(v.train(train[j], k, window), 1+len(v.cols), priors[j][m][k])
-						p[m] += fit.ExceedanceProb(v.covars(s.covars, k, window), c.Threshold)
+					for k := range fits {
+						x := v.covars(s.covars, k, window)
+						if v.anyHour {
+							p[m] += overHours(fits[k], x, s.levels, c.Threshold)
+							continue
+						}
+						fits[k] = exceedance.FitRegressionPrior(v.train(train[j], k, window), 1+len(v.cols), priors[j][m][k])
+						p[m] += fits[k].ExceedanceProb(x, c.Threshold)
 					}
 				}
 				for m := range p {
@@ -270,6 +287,20 @@ func backtest(samples []sample, cuts []forecast.Cut, priors [][nMethods][][]exce
 		}
 	}
 	return out
+}
+
+// overHours averages a forecast over the tide levels the sample may be taken at. The
+// level is the last covariate. Inland there are none and the forecast stands.
+func overHours(fit exceedance.Regression, x, levels []float64, threshold float64) float64 {
+	if len(levels) == 0 {
+		return fit.ExceedanceProb(x, threshold)
+	}
+	var sum float64
+	for _, level := range levels {
+		x[len(x)-1] = level
+		sum += fit.ExceedanceProb(x, threshold)
+	}
+	return sum / float64(len(levels))
 }
 
 func report(where string, all []scored, chooseTo int) {
@@ -298,10 +329,15 @@ func report(where string, all []scored, chooseTo int) {
 		base, _ := scores(g.rs, 0)
 		for m, v := range methods {
 			ll, br := scores(g.rs, m)
-			fmt.Printf("  %-13s log-loss %.5f  Brier %.5f", v.name, ll, br)
+			fmt.Printf("  %-16s log-loss %.5f  Brier %.5f", v.name, ll, br)
 			if m > 0 {
-				lo, hi := interval(g.rs, m)
+				lo, hi := interval(g.rs, 0, m)
 				fmt.Printf("  change %+.2f%% [95%% interval %+.2f%% to %+.2f%%]", 100*(ll/base-1), 100*lo, 100*hi)
+			}
+			if m > withRange {
+				without, _ := scores(g.rs, withRange)
+				lo, hi := interval(g.rs, withRange, m)
+				fmt.Printf("  on %s %+.2f%% [%+.2f%% to %+.2f%%]", methods[withRange].name, 100*(ll/without-1), 100*lo, 100*hi)
 			}
 			fmt.Println()
 		}
@@ -361,9 +397,9 @@ func scores(rs []scored, m int) (logLoss, brier float64) {
 	return logLoss / n, brier / n
 }
 
-// interval bootstraps the relative log-loss change over whole weeks, because the
+// interval bootstraps the relative log-loss change from base to m over whole weeks, because the
 // sites sampled in one week share its weather and tides.
-func interval(rs []scored, m int) (lo, hi float64) {
+func interval(rs []scored, base, m int) (lo, hi float64) {
 	type week struct{ year, week int }
 	sums := map[week]*[2]float64{}
 	var blocks []*[2]float64
@@ -375,18 +411,18 @@ func interval(rs []scored, m int) (lo, hi float64) {
 			sums[week{y, w}] = b
 			blocks = append(blocks, b)
 		}
-		b[0] += forecast.LogLoss(r.either[0], r.exceeded)
+		b[0] += forecast.LogLoss(r.either[base], r.exceeded)
 		b[1] += forecast.LogLoss(r.either[m], r.exceeded)
 	}
 	rng := rand.New(rand.NewSource(1))
 	draws := make([]float64, 2000)
 	for i := range draws {
-		var base, with float64
+		var without, with float64
 		for range blocks {
 			b := blocks[rng.Intn(len(blocks))]
-			base, with = base+b[0], with+b[1]
+			without, with = without+b[0], with+b[1]
 		}
-		draws[i] = with/base - 1
+		draws[i] = with/without - 1
 	}
 	sort.Float64s(draws)
 	return draws[len(draws)/40], draws[len(draws)-1-len(draws)/40]

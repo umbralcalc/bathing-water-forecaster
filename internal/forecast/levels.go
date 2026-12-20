@@ -17,11 +17,12 @@ type LevelProb struct {
 	PExceed float64 `json:"pExceed"`
 }
 
-// LevelProbs reads the chance of exceeding each of Levels off a fitted model.
-func LevelProbs(fit exceedance.Average, covars []float64) []LevelProb {
+// LevelProbs reads the chance of exceeding each of Levels off a fitted model, averaged
+// over the covariate vectors given.
+func LevelProbs(fit exceedance.Average, covars ...[]float64) []LevelProb {
 	out := make([]LevelProb, len(Levels))
 	for i, l := range Levels {
-		out[i] = LevelProb{l, fit.ExceedanceProb(covars, l)}
+		out[i] = LevelProb{l, MeanProb(fit, covars, l)}
 	}
 	return out
 }

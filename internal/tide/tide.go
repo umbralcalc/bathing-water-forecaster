@@ -116,15 +116,25 @@ func (c Constants) Height(t time.Time) float64 {
 	return z
 }
 
-// Range is the predicted tidal range around t in metres: the highest less the lowest
-// level within about half a tidal cycle either side.
-func (c Constants) Range(t time.Time) float64 {
+// around returns the predicted level at t, and the lowest and highest within about half
+// a tidal cycle either side.
+func (c Constants) around(t time.Time) (now, lo, hi float64) {
 	const step, steps = 20 * time.Minute, 19
-	lo, hi := math.Inf(1), math.Inf(-1)
+	lo, hi = math.Inf(1), math.Inf(-1)
 	for i := -steps; i <= steps; i++ {
 		z := c.Height(t.Add(time.Duration(i) * step))
 		lo, hi = min(lo, z), max(hi, z)
+		if i == 0 {
+			now = z
+		}
 	}
+	return now, lo, hi
+}
+
+// Range is the predicted tidal range around t in metres: the highest less the lowest
+// level within about half a tidal cycle either side.
+func (c Constants) Range(t time.Time) float64 {
+	_, lo, hi := c.around(t)
 	return hi - lo
 }
 
@@ -185,4 +195,31 @@ func RelativeRange(point string, t time.Time) (float64, bool) {
 		return 0, false
 	}
 	return (p.Constants.Range(t) - p.RangeMean) / p.RangeSD, true
+}
+
+// RelativeLevel is how high the tide stands at a sampling point at t, from -1 at low
+// water to +1 at high water. Unlike the range it changes by the hour, so t must be the
+// true instant and not a clock time mislabelled as UTC. ok is false where there is no
+// tide to predict.
+func RelativeLevel(point string, t time.Time) (float64, bool) {
+	p, ok := At(point)
+	if !ok {
+		return 0, false
+	}
+	now, lo, hi := p.Constants.around(t)
+	return 2*(now-lo)/(hi-lo) - 1, true
+}
+
+// PlaceName is the key in constants.json of a sampling point's place, or "" if it has
+// no tide.
+func PlaceName(point string) string { return load().Points[point] }
+
+// Constituents names the harmonics in the order of a place's constants, which hold a
+// cosine and a sine term for each after the mean level.
+func Constituents() []string {
+	names := make([]string, len(constituents))
+	for i, c := range constituents {
+		names[i] = c.name
+	}
+	return names
 }

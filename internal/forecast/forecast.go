@@ -26,7 +26,7 @@ import (
 // ModelParams records the fitted single-site model behind a prediction, so a
 // commitment is fully reproducible from the ledger.
 type ModelParams struct { // one per rain window
-	Beta  []float64 `json:"beta"` // intercept, then slopes on exceedance.RainEffect(rain), Season and, on the coast, tide.RelativeRange
+	Beta  []float64 `json:"beta"` // intercept, then slopes on exceedance.RainEffect(rain), Season and, on the coast, tide.RelativeRange and tide.RelativeLevel
 	Sigma float64   `json:"sigma"`
 }
 
@@ -49,6 +49,7 @@ type Prediction struct {
 	WindowDays       int         `json:"windowDays"`
 	AntecedentRainMM []float64   `json:"antecedentRainMM"`             // totals over 1..WindowDays days
 	TidalRange       *float64    `json:"relativeTidalRange,omitempty"` // at CommitTime; see tide.RelativeRange. Absent inland
+	TideLevels       []float64   `json:"tideLevels,omitempty"`         // at SamplingHours that day; the forecast is the mean over them
 	Gauge            string      `json:"gauge"`
 	Components       []Component `json:"components"`
 }

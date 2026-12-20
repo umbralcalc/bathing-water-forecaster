@@ -26,8 +26,8 @@ func TestCovariatesIncludeSeasonAndOnTheCoastTide(t *testing.T) {
 	cut := Cuts(500, 200)[0]
 	for _, c := range []struct {
 		point  string
-		covars int // two rain windows, two for season, and the tide if any
-	}{{"41900", 5}, {"11940", 4}} { // St Annes North; the Serpentine
+		covars int // two rain windows, two for season, and two for the tide if any
+	}{{"41900", 6}, {"11940", 4}} { // St Annes North; the Serpentine
 		site := seasonSite(c.point)
 		obs := site.TrainingSet(at("2025-08-20"), cut)
 		x, ok := site.Covariates(at("2025-08-20"))
@@ -40,6 +40,38 @@ func TestCovariatesIncludeSeasonAndOnTheCoastTide(t *testing.T) {
 		}
 		if p := fit.ExceedanceProb(x, cut.Threshold); !(p >= 0 && p < 0.5) {
 			t.Errorf("%s: P(exceed) = %v for a clean record", c.point, p)
+		}
+	}
+}
+
+func TestInstantReadsClockTimes(t *testing.T) {
+	for clock, want := range map[string]string{
+		"2025-07-01T11:00:00Z": "2025-07-01T10:00:00Z", // British Summer Time
+		"2025-12-01T11:00:00Z": "2025-12-01T11:00:00Z",
+	} {
+		c, _ := time.Parse(time.RFC3339, clock)
+		if got := instant(c).UTC().Format(time.RFC3339); got != want {
+			t.Errorf("clock time %s is %s, want %s", clock, got, want)
+		}
+	}
+}
+
+func TestForecastAheadAveragesOverTheTide(t *testing.T) {
+	cut := Cuts(500, 200)[0]
+	for point, hours := range map[string]int{"41900": len(SamplingHours), "11940": 1} {
+		site := seasonSite(point)
+		ahead, ok := site.CovariatesAhead(at("2025-08-20"))
+		if !ok || len(ahead) != hours {
+			t.Fatalf("%s: %d covariate vectors, want %d", point, len(ahead), hours)
+		}
+		fit := site.Fit(site.TrainingSet(at("2025-08-20"), cut), cut)
+		lo, hi := 1.0, 0.0
+		for _, x := range ahead {
+			p := fit.ExceedanceProb(x, cut.Threshold)
+			lo, hi = min(lo, p), max(hi, p)
+		}
+		if p := MeanProb(fit, ahead, cut.Threshold); p < lo-1e-12 || p > hi+1e-12 {
+			t.Errorf("%s: mean %v outside the hours' range %v to %v", point, p, lo, hi)
 		}
 	}
 }

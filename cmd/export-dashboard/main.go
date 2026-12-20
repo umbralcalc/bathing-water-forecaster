@@ -7,6 +7,10 @@
 // coefficients — the idea of shipping the fitted model to the reader so the
 // rainfall→exceedance explorer runs live.
 //
+// Each site also carries the fits of the committed forecast (forecast.Site.Fit), which
+// include the tide on the coast, along with the harmonic constants to work the tide out
+// for any time. The post does not read those yet.
+//
 //	export-dashboard -all -out ../umbralcalc.github.io/data/bathing-water-forecaster.json
 package main
 
@@ -30,6 +34,7 @@ import (
 	"github.com/umbralcalc/bathing-water-forecaster/internal/forecast"
 	"github.com/umbralcalc/bathing-water-forecaster/internal/hydro"
 	"github.com/umbralcalc/bathing-water-forecaster/internal/siteload"
+	"github.com/umbralcalc/bathing-water-forecaster/internal/tide"
 )
 
 type sampleOut struct {
@@ -40,16 +45,22 @@ type sampleOut struct {
 }
 
 type siteOut struct {
-	Point   string      `json:"point"`
-	Name    string      `json:"name"`
-	Region  string      `json:"region"`
-	Lat     float64     `json:"lat"`
-	Long    float64     `json:"long"`
-	Gauge   string      `json:"gauge"`
-	Fits    []fitOut    `json:"fits"`              // one per window, for E. coli; P(exceed) is their mean
-	EntFits []fitOut    `json:"entFits,omitempty"` // the same for enterococci; absent if no usable fit
-	N       int         `json:"n"`
-	Sample  []sampleOut `json:"samples"`
+	Point   string   `json:"point"`
+	Name    string   `json:"name"`
+	Region  string   `json:"region"`
+	Lat     float64  `json:"lat"`
+	Long    float64  `json:"long"`
+	Gauge   string   `json:"gauge"`
+	Fits    []fitOut `json:"fits"`              // one per window, for E. coli; P(exceed) is their mean
+	EntFits []fitOut `json:"entFits,omitempty"` // the same for enterococci; absent if no usable fit
+	// The committed forecast's fits, one per window, with coefficients in the order of
+	// dataOut.Covariates. Absent without a usable fit.
+	Model    []modelOut `json:"model,omitempty"`
+	EntModel []modelOut `json:"entModel,omitempty"`
+	Tide     string     `json:"tide,omitempty"` // key into dataOut.Tides; absent inland
+
+	N      int         `json:"n"`
+	Sample []sampleOut `json:"samples"`
 }
 
 type fitOut struct {
@@ -57,14 +68,28 @@ type fitOut struct {
 	Sigma float64    `json:"sigma"`
 }
 
-type dataOut struct {
-	Generated string    `json:"generated"`
-	Threshold float64   `json:"threshold"`    // E. coli
-	EntCut    float64   `json:"entThreshold"` // enterococci
-	Windows   []int     `json:"windows"`      // days of rain each of a site's fits uses
-	RainScale float64   `json:"rainScale"`    // mm; see exceedance.RainEffect
-	Sites     []siteOut `json:"sites"`
+type modelOut struct {
+	Beta  []float64 `json:"beta"` // intercept, then one per covariate; no tide terms inland
+	Sigma float64   `json:"sigma"`
 }
+
+type dataOut struct {
+	Generated string  `json:"generated"`
+	Threshold float64 `json:"threshold"`    // E. coli
+	EntCut    float64 `json:"entThreshold"` // enterococci
+	Windows   []int   `json:"windows"`      // days of rain each of a site's fits uses
+	RainScale float64 `json:"rainScale"`    // mm; see exceedance.RainEffect
+
+	Covariates   []string              `json:"covariates"`   // of the Model fits
+	Constituents []string              `json:"constituents"` // of the tidal constants; see tide.Constituents
+	Tides        map[string]tide.Place `json:"tides"`
+
+	Sites []siteOut `json:"sites"`
+}
+
+// covariates names the coefficients of the forecast model after the intercept, as
+// forecast.Site.Covariates and exceedance.RainEffect define them.
+var covariates = []string{"levelledRain", "seasonSin", "seasonCos", "relativeTidalRange", "relativeTideLevel"}
 
 func main() {
 	pointsCSV := flag.String("points", "", "comma-separated points (default: -all)")
@@ -109,6 +134,10 @@ func main() {
 		EntCut:    *entThreshold,
 		Windows:   windows,
 		RainScale: exceedance.RainScaleMM,
+
+		Covariates:   covariates,
+		Constituents: tide.Constituents(),
+		Tides:        map[string]tide.Place{},
 	}
 
 	// The per-site work is independent and network-bound, so fan it out across a
@@ -150,6 +179,9 @@ func main() {
 	done := 0
 	for so := range results {
 		data.Sites = append(data.Sites, so)
+		if p, ok := tide.At(so.Point); ok {
+			data.Tides[so.Tide] = p
+		}
 		if done++; done%50 == 0 {
 			log.Printf("  %d sites fetched", done)
 		}
@@ -240,13 +272,38 @@ func exportSite(site forecast.Site, window int, cuts []forecast.Cut, recent int)
 		Point: site.Point, Name: site.Name, Region: region,
 		Lat: round4(site.Lat), Long: round4(site.Long), Gauge: site.Gauge,
 		Fits: fits, EntFits: entFits, N: len(obs[0]), Sample: samples,
+		Model: exportModel(site, cuts[0]), EntModel: exportModel(site, cuts[1]), Tide: tide.PlaceName(site.Point),
 	}, true
 }
+
+// exportModel fits the committed forecast's model to all of a site's samples, or
+// returns nil on the same grounds as exportFits.
+func exportModel(site forecast.Site, cut forecast.Cut) []modelOut {
+	obs := site.TrainingSet(time.Now().AddDate(1, 0, 0), cut)
+	if len(obs) < minFit {
+		return nil
+	}
+	var out []modelOut
+	for _, f := range site.Fit(obs, cut) {
+		if !f.Plausible() {
+			return nil
+		}
+		beta := make([]float64, len(f.Beta))
+		for i, b := range f.Beta {
+			beta[i] = round5(b)
+		}
+		out = append(out, modelOut{Beta: beta, Sigma: round4(f.Sigma)})
+	}
+	return out
+}
+
+// minFit is the fewest samples a published fit may rest on.
+const minFit = 40
 
 // exportFits fits one determinand, refusing sites with too few samples or a
 // degenerate fit (e.g. all-censored, σ→0).
 func exportFits(obs []exceedance.CovObservation, window int) ([]fitOut, bool) {
-	if len(obs) < 40 {
+	if len(obs) < minFit {
 		return nil, false
 	}
 	var fits []fitOut

@@ -274,8 +274,12 @@ calls it when forecasting.
 - **Check against EA tide gauges, December 2026.** Correlation with the Flood-Monitoring
   readings was 0.97 or better at 17 of 21 gauges. It was lower at Lowestoft (0.89),
   Bournemouth (0.88), Weymouth (0.92) and Harwich (0.967), so the tide is least certain
-  around there. Only the range relative to its usual size is used, so an error of scale
-  does not matter.
+  around there. Only the range relative to its usual size, and the level between
+  low and high water, are used, so an error of scale does not matter.
+- **Sample times are read as UK clock time (inferred).** The EA labels them UTC, but over
+  386 coastal sites the tide level explains the counts of both bacteria best when the
+  times are moved an hour earlier, as British Summer Time needs. `forecast.Covariates`
+  converts them.
 - **Coverage:** 427 of the 464 cached sites. Inland waters have no tide; those near enough
   the coast to be given one (Windermere, Coniston, Henleaze Lake, River Fowey) are
   excluded by name in `fit-tides`.

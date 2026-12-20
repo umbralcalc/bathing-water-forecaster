@@ -3,6 +3,7 @@ package forecast
 import (
 	"math"
 	"time"
+	_ "time/tzdata" // so that clock times convert on any machine
 
 	"github.com/umbralcalc/bathing-water-forecaster/internal/catchment"
 	"github.com/umbralcalc/bathing-water-forecaster/internal/exceedance"
@@ -10,13 +11,14 @@ import (
 )
 
 // priors are the effects at a typical site, on the log-count, and how much they vary
-// between sites: first the sine and cosine of the time of year, then one standard
-// deviation of tidal range. cmd/covariate-backtest estimated them from seasons to 2020.
+// between sites: the sine and cosine of the time of year, one standard deviation of tidal
+// range, and the tide level on tide.RelativeLevel's scale. cmd/covariate-backtest
+// estimated them from seasons to 2020.
 // One site's record is too short to settle effects this weak: a tide slope fitted
 // freely at each site scored worse than one held towards these values.
 var priors = map[string][]exceedance.Prior{
-	EColi:       {{Mean: -0.84, SD: 0.35}, {Mean: -0.39, SD: 0.57}, {Mean: 0.26, SD: 0.29}},
-	Enterococci: {{Mean: -0.97, SD: 0.34}, {Mean: -0.57, SD: 0.61}, {Mean: 0.32, SD: 0.28}},
+	EColi:       {{Mean: -0.83, SD: 0.34}, {Mean: -0.37, SD: 0.53}, {Mean: 0.25, SD: 0.25}, {Mean: 0.31, SD: 0.55}},
+	Enterococci: {{Mean: -0.96, SD: 0.33}, {Mean: -0.54, SD: 0.57}, {Mean: 0.33, SD: 0.24}, {Mean: 0.35, SD: 0.54}},
 }
 
 // Season returns the sine and cosine of the time of year at t, which let a model rise
@@ -25,9 +27,43 @@ func Season(t time.Time) (sin, cos float64) {
 	return math.Sincos(2 * math.Pi * float64(t.YearDay()) / 365.25)
 }
 
+// SamplingHours are the clock hours in which most samples are taken. They stand in for
+// the hour of a sample that has not been taken yet.
+var SamplingHours = []int{10, 11, 12, 13, 14}
+
+var london = func() *time.Location {
+	l, err := time.LoadLocation("Europe/London")
+	if err != nil {
+		panic(err) // tzdata is embedded
+	}
+	return l
+}()
+
+// instant converts a clock time as the EA publishes sample times, in UK local time
+// though labelled UTC, to the true instant, which is what the tide follows.
+func instant(clock time.Time) time.Time {
+	y, m, d := clock.Date()
+	return time.Date(y, m, d, clock.Hour(), clock.Minute(), clock.Second(), 0, london)
+}
+
+// TideLevels is the tide level at a sampling point at each of SamplingHours on the day
+// of t, or nil where there is no tide.
+func TideLevels(point string, t time.Time) []float64 {
+	var out []float64
+	for _, h := range SamplingHours {
+		level, ok := tide.RelativeLevel(point, instant(time.Date(t.Year(), t.Month(), t.Day(), h, 30, 0, 0, time.UTC)))
+		if !ok {
+			return nil
+		}
+		out = append(out, level)
+	}
+	return out
+}
+
 // Covariates returns what the model knows about time t: the rain totals over each
 // window of 1 to WindowDays rain days complete by then, the sine and cosine of the
-// time of year and, at coastal sites, the tidal range around t (tide.RelativeRange).
+// time of year and, at coastal sites, the tidal range around t (tide.RelativeRange) and
+// the tide level at t (tide.RelativeLevel). t is a clock time, like the sample times.
 // Rain is only what had fallen by t, and the rest is fixed by the calendar, so none of
 // it leaks the future. ok is false without rainfall on every day.
 func (s Site) Covariates(t time.Time) ([]float64, bool) {
@@ -37,10 +73,40 @@ func (s Site) Covariates(t time.Time) ([]float64, bool) {
 	}
 	sin, cos := Season(t)
 	covars = append(covars, sin, cos)
-	if r, coastal := tide.RelativeRange(s.Point, t); coastal {
-		covars = append(covars, r)
+	if r, coastal := tide.RelativeRange(s.Point, instant(t)); coastal {
+		level, _ := tide.RelativeLevel(s.Point, instant(t))
+		covars = append(covars, r, level)
 	}
 	return covars, true
+}
+
+// CovariatesAhead is Covariates for a sample still to come, whose hour is unknown: one
+// vector for each hour it may be taken, alike but for the tide level. The forecast is
+// the mean over them (MeanProb). Inland the hour does not matter and there is only one.
+func (s Site) CovariatesAhead(t time.Time) ([][]float64, bool) {
+	covars, ok := s.Covariates(t)
+	if !ok {
+		return nil, false
+	}
+	levels := TideLevels(s.Point, t)
+	if levels == nil {
+		return [][]float64{covars}, true
+	}
+	out := make([][]float64, len(levels))
+	for i, level := range levels {
+		out[i] = append([]float64(nil), covars...)
+		out[i][len(covars)-1] = level
+	}
+	return out, true
+}
+
+// MeanProb is the mean chance of exceeding a threshold over several covariate vectors.
+func MeanProb(fit exceedance.Average, covars [][]float64, threshold float64) float64 {
+	var sum float64
+	for _, x := range covars {
+		sum += fit.ExceedanceProb(x, threshold)
+	}
+	return sum / float64(len(covars))
 }
 
 // Fit fits the forecast model for one cut to observations whose covariates came from

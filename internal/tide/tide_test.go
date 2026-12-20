@@ -58,3 +58,14 @@ func TestNoTideInland(t *testing.T) {
 		}
 	}
 }
+
+func TestRelativeLevelRunsFromLowToHighWater(t *testing.T) {
+	// The gauge's high and low water at Ilfracombe on one day.
+	high, ok := RelativeLevel("34600", at(t, "2026-12-02T12:15:00Z"))
+	if !ok || high < 0.95 {
+		t.Errorf("high water: relative level = %v, %v; want about 1", high, ok)
+	}
+	if low, _ := RelativeLevel("34600", at(t, "2026-12-02T18:30:00Z")); low > -0.95 {
+		t.Errorf("low water: relative level = %v, want about -1", low)
+	}
+}
