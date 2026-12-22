@@ -26,6 +26,7 @@ import (
 	"github.com/umbralcalc/bathing-water-forecaster/internal/forecast"
 	"github.com/umbralcalc/bathing-water-forecaster/internal/hydro"
 	"github.com/umbralcalc/bathing-water-forecaster/internal/siteload"
+	"github.com/umbralcalc/bathing-water-forecaster/internal/weather"
 )
 
 func main() {
@@ -61,6 +62,7 @@ func main() {
 
 	bw := bwq.New()
 	hy := hydro.New()
+	wc := weather.New()
 
 	targets, err := resolveTargets(ctx, bw, *all, *limit, *pointsCSV)
 	if err != nil {
@@ -103,13 +105,28 @@ func main() {
 			continue
 		}
 		ec, ent := components[0], components[1]
-		p := forecast.EitherProb(ec.PExceed, ent.PExceed)
+		pSite := forecast.EitherProb(ec.PExceed, ent.PExceed)
+		p, rainAhead := pSite, rainBefore(ctx, wc, site, commitTime)
+		var eaCount, pWithEA *float64
+		if rainAhead == nil {
+			log.Printf("%s (%s): no rain forecast; the site model alone", point, site.Name)
+		} else {
+			p = meanAdjusted(forecast.RainAhead, pSite, rainAhead, nil)
+			if eaCount = eaCountBy(ctx, bw, point, commitTime); eaCount != nil {
+				v := meanAdjusted(forecast.WithEACount, pSite, rainAhead, eaCount)
+				pWithEA = &v
+			}
+		}
 
 		commit.Predictions = append(commit.Predictions, forecast.Prediction{
 			Point:            point,
 			Name:             site.Name,
 			CommitTime:       commitTime,
 			PExceed:          p,
+			PSite:            pSite,
+			RainAheadMM:      rainAhead,
+			EACount:          eaCount,
+			PWithEA:          pWithEA,
 			WindowDays:       *window,
 			AntecedentRainMM: rain,
 			MorningRain:      morning,
@@ -121,6 +138,13 @@ func main() {
 		fmt.Printf("  %s  %-28s  %d-day rain %5.1fmm  P(either) = %5.1f%%  (E.coli>%.0f %5.1f%%, enterococci>%.0f %5.1f%%, n=%d)\n",
 			point, trunc(site.Name, 28), *window, rain[len(rain)-1], 100*p,
 			ec.Threshold, 100*ec.PExceed, ent.Threshold, 100*ent.PExceed, ec.TrainN)
+		if rainAhead != nil {
+			fmt.Printf("         rain forecast to the sample %.1f to %.1fmm; site model alone %.1f%%", rainAhead[0], rainAhead[len(rainAhead)-1], 100*pSite)
+			if pWithEA != nil {
+				fmt.Printf("; with the EA's count of %.0f, %.1f%%", *eaCount, 100**pWithEA)
+			}
+			fmt.Println()
+		}
 		for _, c := range components {
 			fmt.Printf("         %-12s", c.Determinand)
 			for _, l := range c.Levels {
@@ -139,6 +163,52 @@ func main() {
 	}
 	fmt.Printf("\nCommitted %d sites for %s at %s\n  → %s\n",
 		len(commit.Predictions), *region, commitTime.Format("2006-01-02"), path)
+}
+
+// rainBefore is the rain a weather model forecast, about a day ahead, from the commit
+// time to each of forecast.SamplingHours that day; nil if the forecast is missing.
+func rainBefore(ctx context.Context, wc *weather.Client, site forecast.Site, commitTime time.Time) []float64 {
+	day := time.Date(commitTime.Year(), commitTime.Month(), commitTime.Day(), 0, 0, 0, 0, time.UTC)
+	h, err := wc.DayBefore(ctx, site.Lat, site.Long, day.AddDate(0, 0, -1), day)
+	if err != nil {
+		log.Printf("%s: rain forecast: %v", site.Point, err)
+		return nil
+	}
+	var out []float64
+	for _, at := range forecast.SamplingInstants(commitTime) {
+		mm, ok := h.Total(forecast.Instant(commitTime), at)
+		if !ok {
+			return nil
+		}
+		out = append(out, mm)
+	}
+	return out
+}
+
+// meanAdjusted is the adjusted probability averaged over the hours the sample may be taken.
+func meanAdjusted(a forecast.Adjustment, p float64, rainAhead []float64, eaCount *float64) float64 {
+	var sum float64
+	for _, mm := range rainAhead {
+		sum += a.Prob(p, mm, eaCount)
+	}
+	return sum / float64(len(rainAhead))
+}
+
+// eaCountBy is the enterococci count the EA predicted for the commit day in a pollution
+// risk forecast published by the commit time, if there is one. The EA issues at about 08:40.
+func eaCountBy(ctx context.Context, bw *bwq.Client, point string, commitTime time.Time) *float64 {
+	latest, err := bw.LatestRisk(ctx, point, 3)
+	if err != nil {
+		log.Printf("%s: EA risk prediction: %v", point, err)
+		return nil
+	}
+	day := commitTime.Format(time.DateOnly)
+	for _, r := range latest {
+		if r.Forecast() && r.PredictedIE != nil && r.Date.Format(time.DateOnly) == day && !r.PublishedAt.After(commitTime) {
+			return r.PredictedIE
+		}
+	}
+	return nil
 }
 
 // fitComponents fits and forecasts each determinand from samples and covariates

@@ -3,6 +3,7 @@ package bwq
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"strings"
 	"time"
@@ -74,6 +75,27 @@ func (c *Client) RiskPredictions(ctx context.Context, samplePoint string) ([]Ris
 	})
 	if err != nil {
 		return nil, err
+	}
+	return out, nil
+}
+
+// LatestRisk returns a site's n most recent risk predictions, newest first.
+func (c *Client) LatestRisk(ctx context.Context, samplePoint string, n int) ([]RiskPrediction, error) {
+	q := url.Values{}
+	q.Set(stpSamplePointFilter, samplePoint)
+	q.Set("_sort", "-predictedOn")
+	q.Set("_pageSize", fmt.Sprint(n))
+	items, err := c.getItems(ctx, pathRiskPrediction, q)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]RiskPrediction, 0, len(items))
+	for _, item := range items {
+		var r rawRisk
+		if err := json.Unmarshal(item, &r); err != nil {
+			return nil, err
+		}
+		out = append(out, r.toRiskPrediction())
 	}
 	return out, nil
 }

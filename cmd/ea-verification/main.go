@@ -10,6 +10,11 @@
 // only the rain days complete by then, which end at 09:00 GMT the day before, and with
 // the gauge's 15-minute readings up to 07:30 ("morning rain", forecast.Site.RainAt).
 //
+// From 2024, when the archive of weather-model forecasts begins, it also fits and scores
+// the forecast's second stage: the morning forecast adjusted for the rain forecast to
+// fall before the sample (forecast.RainAhead), and that combined with the EA's predicted
+// count (forecast.WithEACount). It prints the weights those use.
+//
 // The first run fetches the EA's history and the 15-minute rain for every site (about
 // twenty minutes); later runs use the cache.
 //
@@ -31,6 +36,7 @@ import (
 	"github.com/umbralcalc/bathing-water-forecaster/internal/forecast"
 	"github.com/umbralcalc/bathing-water-forecaster/internal/hydro"
 	"github.com/umbralcalc/bathing-water-forecaster/internal/siteload"
+	"github.com/umbralcalc/bathing-water-forecaster/internal/weather"
 )
 
 // eaCut is the enterococci count per 100 ml at which the EA warns.
@@ -43,6 +49,8 @@ type outcome struct {
 	early           float64 // the same, trained and forecast with the rain days complete at 07:30
 	morning         float64 // the forecast trained as model, with the rain up to 07:30 (RainAt)
 	siteRate        float64 // the site's own earlier rate, shrunk
+	ahead           float64 // morning adjusted for the rain forecast, weighted on other seasons
+	withEA          float64 // morning combined with the rain forecast and the EA's count, likewise
 }
 
 // row is one sample on a day with an EA issue.
@@ -54,7 +62,9 @@ type row struct {
 	covered     bool    // the EA was forecasting this site this season
 	warned      bool
 	predictedIE *float64
-	hasMorning  bool // the 15-minute readings covered the morning; else morning is from complete rain days
+	hasMorning  bool    // the 15-minute readings covered the morning; else morning is from complete rain days
+	rainAhead   float64 // rain forecast a day ahead from 07:30 to the sample (mm)
+	hasAhead    bool    // the archive of forecasts covers the sample
 }
 
 func main() {
@@ -62,6 +72,7 @@ func main() {
 	riskDir := flag.String("risk-cache", "data/raw/risk", "directory of cached EA risk predictions")
 	refresh := flag.Bool("refresh", false, "fetch the EA risk predictions again")
 	subDailyDir := flag.String("subdaily-cache", "data/raw/subdaily", "directory of cached 15-minute rainfall")
+	weatherDir := flag.String("weather-cache", "data/raw/weather", "directory of cached rain forecasts")
 	dist := flag.Float64("dist", 15, "rain-gauge search radius (km), to find each site's gauge again")
 	window := flag.Int("window", 3, "longest rain window (days)")
 	threshold := flag.Float64("threshold", 500, "E. coli exceedance cut (count/100ml)")
@@ -110,11 +121,16 @@ func main() {
 	}
 	log.Printf("%d sites without 15-minute rain", noSubDaily)
 
+	wx, err := loadWeather(sites, *weatherDir)
+	if err != nil {
+		log.Fatal(err)
+	}
+
 	log.Print("backtesting the site forecast")
 	cuts := forecast.Cuts(*threshold, *entThreshold)
 	perSite := make([][]row, len(sites))
 	parallel(len(sites), runtime.GOMAXPROCS(0), func(i int) {
-		perSite[i] = siteRows(sites[i], issues[i], cuts, *minTrain, *from)
+		perSite[i] = siteRows(sites[i], issues[i], wx[i], cuts, *minTrain, *from)
 	})
 	var all []row
 	for _, rs := range perSite {
@@ -128,7 +144,7 @@ func main() {
 
 // siteRows backtests one site with an expanding window and matches each scored sample to
 // what the EA had issued.
-func siteRows(site forecast.Site, issues []bwq.RiskPrediction, cuts []forecast.Cut, minTrain, from int) []row {
+func siteRows(site forecast.Site, issues []bwq.RiskPrediction, wx weather.Hourly, cuts []forecast.Cut, minTrain, from int) []row {
 	samples := append([]bwq.Sample(nil), site.Samples...)
 	sort.Slice(samples, func(i, j int) bool { return samples[i].Time.Before(samples[j].Time) })
 	byDay, covered := index(issues)
@@ -156,6 +172,9 @@ func siteRows(site forecast.Site, issues []bwq.RiskPrediction, cuts []forecast.C
 		r.own.model, r.own.early, r.own.morning = p.own, e.own, p.morningOwn
 		r.hasMorning = p.hasMorning
 		r.warned, r.predictedIE = issue.Warning(), issue.PredictedIE
+		if !s.Time.Before(siteload.WeatherFrom) {
+			r.rainAhead, r.hasAhead = wx.Total(forecast.Instant(issueTime(s.Time)), forecast.Instant(s.Time))
+		}
 		out = append(out, r)
 	}
 	return out
@@ -202,6 +221,47 @@ func lastBefore(issues []bwq.RiskPrediction, t time.Time) (last bwq.RiskPredicti
 		}
 	}
 	return last, ok
+}
+
+// loadWeather reads the rain forecast a day ahead at each site's grid cell, for the
+// sites with samples since the archive began. Sites in one cell share a fetch.
+func loadWeather(sites []forecast.Site, cacheDir string) ([]weather.Hourly, error) {
+	type cell struct{ lat, long float64 }
+	last := map[cell]time.Time{}
+	of := make([]cell, len(sites))
+	for i, s := range sites {
+		lat, long := weather.Cell(s.Lat, s.Long)
+		of[i] = cell{lat, long}
+		for _, smp := range s.Samples {
+			if t := smp.Time.AddDate(0, 0, 1); !smp.Time.Before(siteload.WeatherFrom) && t.After(last[of[i]]) {
+				last[of[i]] = t
+			}
+		}
+	}
+	var cells []cell
+	for c := range last {
+		cells = append(cells, c)
+	}
+	log.Printf("loading the rain forecast at %d grid cells", len(cells))
+	got := make([]weather.Hourly, len(cells))
+	errs := make([]error, len(cells))
+	wc := weather.New()
+	parallel(len(cells), 3, func(i int) {
+		c := cells[i]
+		got[i], errs[i] = siteload.WeatherCached(context.Background(), wc, c.lat, c.long, last[c], cacheDir)
+	})
+	byCell := map[cell]weather.Hourly{}
+	for i, c := range cells {
+		if errs[i] != nil {
+			return nil, fmt.Errorf("rain forecast at %v: %w", c, errs[i])
+		}
+		byCell[c] = got[i]
+	}
+	out := make([]weather.Hourly, len(sites))
+	for i := range sites {
+		out[i] = byCell[of[i]]
+	}
+	return out, nil
 }
 
 // issueTime is 07:30 on the day of a sample, before the EA issues at about 08:40.
@@ -296,10 +356,11 @@ func report(all []row, cuts []forecast.Cut, split int) {
 	covered := filter(all, func(r row) bool { return r.covered && r.either.known })
 	uncovered := filter(all, func(r row) bool { return !r.covered && r.either.known })
 
+	fs := []feature{model, early, morning, siteRate}
 	fmt.Printf("\nEA-forecast sites, E. coli over %.0f or enterococci over %.0f\n", cuts[0].Threshold, cuts[1].Threshold)
-	verify(covered, either)
+	verify(covered, either, fs...)
 	fmt.Printf("\nEA-forecast sites, enterococci over %d, where the EA warns\n", eaCut)
-	verify(filter(all, func(r row) bool { return r.covered && r.own.known }), own)
+	verify(filter(all, func(r row) bool { return r.covered && r.own.known }), own, fs...)
 
 	withMorning := len(filter(covered, func(r row) bool { return r.hasMorning }))
 	fmt.Printf("\n15-minute rain covered the morning of %d of the %d samples (%.0f%%); the rest use the rain days complete at 07:30\n",
@@ -333,6 +394,8 @@ func report(all []row, cuts []forecast.Cut, split int) {
 		leaveSeasonOut(published, countOnly, []feature{siteRate, predicted, early})
 		leaveSeasonOut(published, countOnly, []feature{siteRate, predicted, morning})
 	}
+
+	reportAhead(all, either, own)
 
 	fmt.Printf("\nSites without an EA forecast: cutoff set on seasons to %d, applied after\n", split)
 	train = filter(uncovered, func(r row) bool { return r.t.Year() <= split })

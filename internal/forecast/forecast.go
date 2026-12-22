@@ -45,7 +45,11 @@ type Prediction struct {
 	Point            string      `json:"point"`
 	Name             string      `json:"name"`
 	CommitTime       time.Time   `json:"commitTime"`
-	PExceed          float64     `json:"pExceed"` // P(any component exceeds); see EitherProb
+	PExceed          float64     `json:"pExceed"`               // P(any component exceeds): PSite adjusted by RainAhead where RainAheadMM is given
+	PSite            float64     `json:"pSite,omitempty"`       // the site model's P(any component exceeds); see EitherProb
+	RainAheadMM      []float64   `json:"rainAheadMM,omitempty"` // rain forecast from CommitTime to each of SamplingHours
+	EACount          *float64    `json:"eaCount,omitempty"`     // the EA's predicted enterococci count that day, if published by CommitTime
+	PWithEA          *float64    `json:"pWithEA,omitempty"`     // PSite combined with RainAheadMM and EACount by WithEACount
 	WindowDays       int         `json:"windowDays"`
 	AntecedentRainMM []float64   `json:"antecedentRainMM"`             // totals over 1..WindowDays days
 	MorningRain      bool        `json:"morningRain,omitempty"`        // the totals run up to CommitTime (Site.RainAt), not to the last complete rain day

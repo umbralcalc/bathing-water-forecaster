@@ -74,6 +74,19 @@ the rain days complete when each sample was taken, which end a few hours before 
 the 15-minute windows do for a forecast that morning. `forecast` and `ea-verification`
 use it; where the 15-minute readings have a gap, they fall back to complete rain days.
 
+The rain still to fall before the sample enters in a second stage, the same at every site
+(`forecast.Adjustment`). ECMWF's forecast made about a day before, read from Open-Meteo's
+archive of model runs, gives the rain between the forecast and each hour the sample may be
+taken, and `logit p' = −0.65 + 0.84·logit p + 0.66·log(1 + rain mm)`, where `p` is the
+site models' chance of either exceedance. The weights were fitted by `ea-verification` on
+forecasts made at 07:30 in 2024–2026, the seasons the archive covers; scored on each season
+with weights from the other two, they improve log-loss by 1.8% (0.8% to 2.9%). Besides the
+rain, the stage recalibrates: on a dry day it lowers the site models' probability by a
+fifth to a quarter. Where the EA has published its predicted count for the day, `forecast`
+also records the forecast combined with it (`forecast.WithEACount`). Both are in the
+ledger next to the site models' own probability (`pSite`). The map on the blog still uses
+the site models alone.
+
 In the forecast, rain's effect levels off: `f(r) = 20·log(1 + r/20)` for a total of
 `r` mm (`exceedance.RainEffect`), close to `r` for light rain. Pollution stops rising
 after very heavy rain, so with a straight line the forecast after 40 mm or more in a
@@ -218,6 +231,26 @@ after heavy rain, which this does not measure. Until the time of year was added,
 forecast added nothing to the EA's predicted count; now it improves its log-loss by 3.2%.
 The switches for this were made in a scratch copy and are not in the repository.
 
+**Closing the rest of the gap.** Knowing the rain that fell between 07:30 and the sample would
+close it: added to the 07:30 forecast it catches 31.9%, against the EA's 32.1%. A weather
+model's forecast of that rain recovers only part of it. Screened in the same way on 2024–2026
+(the seasons with archived forecasts), only the rain forecast improved log-loss beyond its
+interval. Rain falling at 07:30, wind, sunlight, the previous sample's counts and the flow of
+nearby rivers did not. Scored by `ea-verification` with weights from the other seasons:
+
+| 2024–2026, EA-forecast sites | either bacterium | enterococci > 63 |
+|---|---|---|
+| EA warnings | 35.8% | 25.7% |
+| this model at 07:30 | 33.5% (−2.3, −8.0 to +1.5) | 25.3% (−0.3, −2.3 to +1.4) |
+| adjusted for the rain forecast | 33.6% (−2.1, −6.0 to +2.2) | 24.8% (−0.9, −2.4 to +0.8) |
+| the EA's count with this model and the rain forecast | **37.9%** (+1.8, −0.8 to +4.3) | |
+
+The last row is on the 8,840 samples with a published count, where the EA's warnings caught
+36.1%. So the rain forecast makes the probabilities better without catching more
+exceedances, and this model alone still trails the EA's warnings slightly at the cuts used
+here. Combined with the EA's published count, it catches more than the warnings do,
+though the interval still includes no gain.
+
 Earlier versions of these results used the rainfall total dated with the sample's own
 day, most of which falls after the sample, and included readings from a faulty gauge.
 Correcting both improved the backtest log-loss from 0.090 to 0.086 and reduced the
@@ -321,6 +354,7 @@ internal/
   compose/           stochadex partition composition (incl. the OU anomaly)
   anomaly/           particle filter for the shared regional factor
   siteload/          site assembly + on-disk cache
+  weather/           Open-Meteo archive of weather-model rain forecasts
 embeds/              generated plots to paste into the blog post (`make plots`)
 data/
   raw/               cached pulls (gitignored)
@@ -330,9 +364,11 @@ SOURCES.md  README.md
 
 ## Limitations
 
-Skill is limited by weekly, censored, rare-event observation, and by inputs that leave out
-wind, sunlight, river flow and storm overflows. Where the EA forecasts, its warnings catch more
-exceedances than this model's at the cuts used here, and as many at its own. The model also over-predicts in its rare high-probability forecasts. The usable
+Skill is limited by weekly, censored, rare-event observation. Wind, sunlight and river flow,
+tried as inputs shared by all sites, added nothing; storm overflows are not used. Where the
+EA forecasts, its warnings catch slightly more exceedances than this model's at the cuts used
+here, and as many at its own. The rain-forecast stage was fitted and tested on only three
+seasons, the ones the forecast archive covers. The model also over-predicts in its rare high-probability forecasts. The usable
 record starts in 2012: earlier samples have no *E. coli* count. The cuts (*E. coli* > 500, enterococci > 200) are
 working single-sample cut-offs, not statutory limits, since the legal standards are
 percentiles over many samples and differ for inland waters (see
@@ -347,7 +383,8 @@ retrospectively rather than from a live accumulating ledger.
 Contains public sector information from the Environment Agency (Bathing Water
 Quality, Hydrology and RiskPrediction APIs) licensed under the
 Open Government Licence v3.0. Tidal constants were fitted to sea level from the
-[Open-Meteo](https://open-meteo.com/) marine API (CC BY 4.0). This is a non-commercial public-interest
+[Open-Meteo](https://open-meteo.com/) marine API, and rain forecasts are ECMWF's from
+Open-Meteo's archive of model runs (both CC BY 4.0). This is a non-commercial public-interest
 methodological exercise, is not affiliated with or endorsed by the Environment
 Agency, and is **not an official source of advice on bathing-water safety** — for
 that, consult the EA's

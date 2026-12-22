@@ -2,7 +2,8 @@
 
 Data sources, their licences, and the **verified** API surface for the
 bathing-water-forecaster. Everything here is Environment Agency open data under
-the **Open Government Licence v3.0**, except the tide model (section 5). No source
+the **Open Government Licence v3.0**, except the tide model (section 5) and the rain
+forecasts (section 6). No source
 needs an API key or registration.
 
 Entries marked ✅ have been smoke-tested live against the API (see the
@@ -311,10 +312,33 @@ calls it when forecasting.
 
 ---
 
+## 6. Rain forecasts — Open-Meteo archive of model runs ✅
+
+`GET https://previous-runs-api.open-meteo.com/v1/forecast?latitude=&longitude=&hourly=precipitation_previous_day1&models=ecmwf_ifs025&start_date=&end_date=&timezone=UTC`
+
+CC BY 4.0, under the same free, non-commercial terms as section 5. Read by
+`internal/weather`; `ea-verification` caches it by grid cell in `data/raw/weather/`, and
+`forecast` reads the day ahead live.
+
+- **What it holds (verified, December 2026).** For each hour, the value forecast by the run of
+  about a day earlier. Each is the total over the hour ending at its stamp. Only ECMWF
+  (`ecmwf_ifs025`) and DWD ICON (`icon_seamless`) have it, from February 2024; the Met Office
+  model has none. Without `_previous_day1`, values are those of the latest run, from 2022
+  for the Met Office model, but they are forecasts only an hour or so ahead, which a forecast
+  made at 07:30 could not have had.
+- **Why ECMWF.** ICON's grid is finer, but requests for it took ten minutes and more and
+  timed out. ECMWF's 0.25° grid puts the 436 sites in 125 cells, each fetched in about a
+  second.
+- **Its rain from 07:30 to the sample correlates at 0.58 with what the gauges then
+  recorded** (logs of both, 2024–2026).
+
+---
+
 ## Attribution
 
 Contains public sector information from the Environment Agency (Bathing Water
 Quality, RiskPrediction and Hydrology APIs) licensed under the Open
-Government Licence v3.0. This project is a non-commercial public-interest
+Government Licence v3.0. Sea level and rain forecasts are from Open-Meteo (CC BY 4.0).
+This project is a non-commercial public-interest
 methodological exercise, is not affiliated with or endorsed by the Environment
 Agency, and is not an official source of advice on bathing-water safety.

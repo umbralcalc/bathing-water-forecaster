@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/rand"
 	"sort"
+	"strings"
 
 	"github.com/umbralcalc/bathing-water-forecaster/internal/forecast"
 )
@@ -30,6 +31,9 @@ var (
 		return 0
 	}}
 	predicted = feature{"EA count", func(r row, _ outcome) float64 { return math.Log(*r.predictedIE) }}
+	rainAhead = feature{"rain forecast", func(r row, _ outcome) float64 { return math.Log1p(r.rainAhead) }}
+	adjusted  = feature{"with the rain forecast", func(_ row, o outcome) float64 { return logit(o.ahead) }}
+	withEA    = feature{"EA count + forecast", func(_ row, o outcome) float64 { return logit(o.withEA) }}
 )
 
 func logit(p float64) float64 {
@@ -196,12 +200,11 @@ func interval(rs []row, block func(row) string, f func([]row) []float64) [][2]fl
 
 func span(v [2]float64) string { return fmt.Sprintf("%+.1f to %+.1f", 100*v[0], 100*v[1]) }
 
-func verify(rs []row, of pick) {
+func verify(rs []row, of pick, fs ...feature) {
 	c := count(rs, of)
 	fmt.Printf("  %d sites, %d samples, %d exceeded, %d on days with a warning\n", siteCount(rs), c.n, c.exceeded, c.warned)
 	fmt.Printf("  EA: warned of %.1f%% of exceedances; %.1f%% of warnings right; false alarms on %.1f%% of other samples\n",
 		100*c.hitRate(), 100*c.precision(), 100*c.falseAlarm())
-	fs := []feature{model, early, morning, siteRate}
 	bySite, byWeek := intervals(rs, func(b []row) []float64 {
 		out := make([]float64, len(fs))
 		for i, f := range fs {
@@ -216,8 +219,8 @@ func verify(rs []row, of pick) {
 	}
 }
 
-// fitLogistic weights features to predict either outcome, with the constant first.
-func fitLogistic(rs []row, fs []feature) []float64 {
+// fitLogistic weights features to predict an outcome, with the constant first.
+func fitLogistic(rs []row, of pick, fs []feature) []float64 {
 	n := len(fs) + 1
 	b := make([]float64, n)
 	for iter := 0; iter < 50; iter++ {
@@ -227,9 +230,9 @@ func fitLogistic(rs []row, fs []feature) []float64 {
 			hess[i][i] = 1e-6
 		}
 		for _, r := range rs {
-			x := inputs(r, fs)
+			x := inputs(r, of, fs)
 			p, y := sigmoid(x, b), 0.0
-			if r.either.exceeded {
+			if of(r).exceeded {
 				y = 1
 			}
 			for i := range x {
@@ -246,10 +249,10 @@ func fitLogistic(rs []row, fs []feature) []float64 {
 	return b
 }
 
-func inputs(r row, fs []feature) []float64 {
+func inputs(r row, of pick, fs []feature) []float64 {
 	x := []float64{1}
 	for _, f := range fs {
-		x = append(x, f.of(r, r.either))
+		x = append(x, f.of(r, of(r)))
 	}
 	return x
 }
@@ -297,12 +300,13 @@ type compared struct {
 }
 
 func compare(train, test []row, without, with []feature) []compared {
-	b0, b1 := fitLogistic(train, without), fitLogistic(train, with)
+	either := func(r row) outcome { return r.either }
+	b0, b1 := fitLogistic(train, either, without), fitLogistic(train, either, with)
 	out := make([]compared, len(test))
 	for i, r := range test {
 		out[i] = compared{r,
-			forecast.LogLoss(sigmoid(inputs(r, without), b0), r.either.exceeded),
-			forecast.LogLoss(sigmoid(inputs(r, with), b1), r.either.exceeded)}
+			forecast.LogLoss(sigmoid(inputs(r, either, without), b0), r.either.exceeded),
+			forecast.LogLoss(sigmoid(inputs(r, either, with), b1), r.either.exceeded)}
 	}
 	return out
 }
@@ -344,8 +348,12 @@ func reportGain(cs []compared, without, with []feature) {
 	}
 	d := change(rs)[0]
 	bySite, byWeek := intervals(rs, change)
-	fmt.Printf("  %s + %s: log-loss %.4f; adding %s: %.4f, %+.1f%% [95%% by site %s; by week %s]\n",
-		without[0].name, without[1].name, mean, with[len(with)-1].name, mean*(1+d), 100*d, span(bySite[0]), span(byWeek[0]))
+	names := make([]string, len(without))
+	for i, f := range without {
+		names[i] = f.name
+	}
+	fmt.Printf("  %s: log-loss %.4f; adding %s: %.4f, %+.1f%% [95%% by site %s; by week %s]\n",
+		strings.Join(names, " + "), mean, with[len(with)-1].name, mean*(1+d), 100*d, span(bySite[0]), span(byWeek[0]))
 }
 
 // warnAbove sets a cutoff that would have warned on 5% of the training samples, and
@@ -367,4 +375,67 @@ func warnAbove(name string, train, test []row) {
 		fmt.Printf("    %-22s warns on %4.1f%%, catches %4.1f%%, right %4.1f%%  (AUC %.3f)\n",
 			f.name, 100*ratio(c.warned, c.n), 100*c.hitRate(), 100*c.precision(), auc(test, either, f))
 	}
+}
+
+// heldOut is the chance of an outcome from features weighted on the other seasons, for
+// each row in turn.
+func heldOut(rs []row, of pick, fs []feature) []float64 {
+	out := make([]float64, len(rs))
+	for _, y := range seasons(rs) {
+		b := fitLogistic(filter(rs, func(r row) bool { return r.t.Year() != y }), of, fs)
+		for i, r := range rs {
+			if r.t.Year() == y {
+				out[i] = sigmoid(inputs(r, of, fs), b)
+			}
+		}
+	}
+	return out
+}
+
+// reportAhead scores the forecast adjusted for the rain forecast to fall between 07:30
+// and the sample (forecast.RainAhead), and combined with the EA's count as well
+// (forecast.WithEACount), with weights from the other seasons. It prints the weights
+// fitted on all of them, which the forecast uses.
+func reportAhead(all []row, either, own pick) {
+	rs := filter(all, func(r row) bool { return r.hasAhead && r.either.known })
+	ys := seasons(rs)
+	if len(ys) < 2 {
+		return
+	}
+	fmt.Printf("\nWith the rain forecast a day ahead for 07:30 to the sample: %d samples at %d sites, seasons %d to %d\n",
+		len(rs), siteCount(rs), ys[0], ys[len(ys)-1])
+	fmt.Println("  weights from the other seasons, scored on each in turn")
+	for i, p := range heldOut(rs, either, []feature{morning, rainAhead}) {
+		rs[i].either.ahead = p
+	}
+	b := fitLogistic(rs, either, []feature{morning, rainAhead})
+	fmt.Printf("  weights on all seasons, all sites: %.2f, forecast %.2f, rain %.2f (forecast.RainAhead)\n", b[0], b[1], b[2])
+
+	covered := filter(rs, func(r row) bool { return r.covered })
+	fmt.Println("  EA-forecast sites, either bacterium:")
+	verify(covered, either, morning, adjusted)
+	ownRows := filter(all, func(r row) bool { return r.hasAhead && r.own.known })
+	for i, p := range heldOut(ownRows, own, []feature{morning, rainAhead}) {
+		ownRows[i].own.ahead = p
+	}
+	fmt.Printf("  EA-forecast sites, enterococci over %d:\n", eaCut)
+	verify(filter(ownRows, func(r row) bool { return r.covered }), own, morning, adjusted)
+	fmt.Println("  all sites, either bacterium:")
+	leaveSeasonOut(rs, []feature{morning}, []feature{morning, rainAhead})
+	uncovered := filter(rs, func(r row) bool { return !r.covered })
+	fmt.Printf("  sites without an EA forecast, ranking (AUC): morning rain %.3f, with the rain forecast %.3f\n",
+		auc(uncovered, either, morning), auc(uncovered, either, adjusted))
+
+	published := filter(covered, func(r row) bool { return r.predictedIE != nil && *r.predictedIE > 0 })
+	if len(seasons(published)) < 2 {
+		return
+	}
+	fs := []feature{predicted, morning, rainAhead}
+	for i, p := range heldOut(published, either, fs) {
+		published[i].either.withEA = p
+	}
+	b = fitLogistic(published, either, fs)
+	fmt.Printf("  with the EA's predicted count, %d samples; weights on all seasons: %.2f, count %.2f, forecast %.2f, rain %.2f (forecast.WithEACount)\n",
+		len(published), b[0], b[1], b[2], b[3])
+	verify(published, either, predicted, adjusted, withEA)
 }

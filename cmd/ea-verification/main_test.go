@@ -81,15 +81,16 @@ func TestAUCSharesTies(t *testing.T) {
 }
 
 func TestLogisticRecoversWeights(t *testing.T) {
+	either := func(r row) outcome { return r.either }
 	rng := rand.New(rand.NewSource(1))
 	want := []float64{-1, 0.8, 1.5}
 	rs := make([]row, 60000)
 	for i := range rs {
 		r := row{warned: rng.Float64() < 0.2, either: outcome{model: 0.02 + 0.6*rng.Float64()}}
-		r.either.exceeded = rng.Float64() < sigmoid(inputs(r, []feature{model, warning}), want)
+		r.either.exceeded = rng.Float64() < sigmoid(inputs(r, either, []feature{model, warning}), want)
 		rs[i] = r
 	}
-	for i, b := range fitLogistic(rs, []feature{model, warning}) {
+	for i, b := range fitLogistic(rs, either, []feature{model, warning}) {
 		if math.Abs(b-want[i]) > 0.08 {
 			t.Errorf("weight %d = %.3f, want %.1f", i, b, want[i])
 		}

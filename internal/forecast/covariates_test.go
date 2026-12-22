@@ -1,6 +1,7 @@
 package forecast
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -116,5 +117,24 @@ func TestForecastCovariatesNeedNoDailyTotals(t *testing.T) {
 	}
 	if _, morning, ok := s.ForecastCovariates(at("2025-08-20")); !ok || morning {
 		t.Errorf("within the daily totals: morning %v, ok %v; want the daily totals", morning, ok)
+	}
+}
+
+func TestAdjustmentOnlyMovesWithItsInputs(t *testing.T) {
+	a := Adjustment{Site: 1}
+	if p := a.Prob(0.2, 30, nil); math.Abs(p-0.2) > 1e-9 {
+		t.Errorf("with only the site weight, p = %v; want 0.2", p)
+	}
+	b := Adjustment{Site: 1, RainAhead: 0.5}
+	if b.Prob(0.2, 5, nil) <= b.Prob(0.2, 0, nil) {
+		t.Error("forecast rain should raise the probability")
+	}
+	count := 500.0
+	if b.Prob(0.2, 0, &count) != b.Prob(0.2, 0, nil) {
+		t.Error("a count with no weight should change nothing")
+	}
+	c := Adjustment{Site: 1, EACount: 1}
+	if c.Prob(0.2, 0, &count) <= c.Prob(0.2, 0, nil) {
+		t.Error("a count with weight should move the probability")
 	}
 }
