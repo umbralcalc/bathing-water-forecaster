@@ -20,7 +20,8 @@ type feature struct {
 
 var (
 	model    = feature{"forecast", func(_ row, o outcome) float64 { return logit(o.model) }}
-	early    = feature{"forecast before issue", func(_ row, o outcome) float64 { return logit(o.early) }}
+	early    = feature{"complete days at 07:30", func(_ row, o outcome) float64 { return logit(o.early) }}
+	morning  = feature{"morning rain at 07:30", func(_ row, o outcome) float64 { return logit(o.morning) }}
 	siteRate = feature{"site's rate", func(_ row, o outcome) float64 { return logit(o.siteRate) }}
 	warning  = feature{"EA warning", func(r row, _ outcome) float64 {
 		if r.warned {
@@ -200,7 +201,7 @@ func verify(rs []row, of pick) {
 	fmt.Printf("  %d sites, %d samples, %d exceeded, %d on days with a warning\n", siteCount(rs), c.n, c.exceeded, c.warned)
 	fmt.Printf("  EA: warned of %.1f%% of exceedances; %.1f%% of warnings right; false alarms on %.1f%% of other samples\n",
 		100*c.hitRate(), 100*c.precision(), 100*c.falseAlarm())
-	fs := []feature{model, early, siteRate}
+	fs := []feature{model, early, morning, siteRate}
 	bySite, byWeek := intervals(rs, func(b []row) []float64 {
 		out := make([]float64, len(fs))
 		for i, f := range fs {
@@ -355,7 +356,7 @@ func warnAbove(name string, train, test []row) {
 	}
 	either := func(r row) outcome { return r.either }
 	fmt.Printf("  %s: %d sites, %d samples, %d exceeded\n", name, siteCount(test), len(test), count(test, either).exceeded)
-	for _, f := range []feature{model, early, siteRate} {
+	for _, f := range []feature{model, early, morning, siteRate} {
 		v := make([]float64, len(train))
 		for i, r := range train {
 			v[i] = f.of(r, r.either)

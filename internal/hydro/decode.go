@@ -64,6 +64,15 @@ func (r rawReading) toReading() Reading {
 	return Reading{Date: t, Value: v, Valid: valid}
 }
 
+// toInstantReading dates a reading by its dateTime, the start of its interval.
+func (r rawReading) toInstantReading() Reading {
+	reading := r.toReading()
+	if t := parseInstant(r.DateTime); !t.IsZero() {
+		reading.Date = t
+	}
+	return reading
+}
+
 func parseDay(s string) time.Time {
 	if s == "" {
 		return time.Time{}

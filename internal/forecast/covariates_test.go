@@ -75,3 +75,46 @@ func TestForecastAheadAveragesOverTheTide(t *testing.T) {
 		}
 	}
 }
+
+func TestRainAtReadsClockTimes(t *testing.T) {
+	s := Site{WindowDays: 1}
+	// One reading of 1 mm in each quarter hour of 1 July, GMT.
+	for i := 0; i < 96; i++ {
+		s.SubDaily = append(s.SubDaily, hydro.Reading{Date: at("2025-07-01").Add(time.Duration(i) * 15 * time.Minute), Value: 1, Valid: true})
+	}
+	s.SubDaily = append(s.SubDaily, hydro.Reading{Date: at("2025-07-02"), Value: 50, Valid: true}) // 00:00–00:15 GMT on 2 July
+	// 01:00 clock time in summer is midnight GMT: the day's 96 readings and not the next.
+	rain, ok := s.RainAt(at("2025-07-02").Add(time.Hour))
+	if !ok || rain[0] != 96 {
+		t.Fatalf("rain = %v, %v; want 96", rain, ok)
+	}
+	x := [][]float64{{7, 0.5, 0.5}}
+	got, replaced := s.WithRainAt(x, at("2025-07-02").Add(time.Hour))
+	if !replaced || got[0][0] != 96 || got[0][1] != 0.5 || x[0][0] != 7 {
+		t.Errorf("WithRainAt = %v (replaced %v), and left the input as %v", got, replaced, x)
+	}
+}
+
+func TestForecastCovariatesNeedNoDailyTotals(t *testing.T) {
+	s := seasonSite("11940") // inland, so one vector
+	commit := at("2025-09-10").Add(7 * time.Hour)
+	// No daily totals reach the commit: they stop at the end of August.
+	if _, ok := s.CovariatesAhead(commit); ok {
+		t.Fatal("the daily totals should not cover the commit")
+	}
+	for q := 0; q < 4*96; q++ {
+		s.SubDaily = append(s.SubDaily, hydro.Reading{Date: at("2025-09-07").Add(time.Duration(q) * 15 * time.Minute), Value: 0.5, Valid: true})
+	}
+	covars, morning, ok := s.ForecastCovariates(commit)
+	if !ok || !morning || len(covars) != 1 || covars[0][0] != 48 || len(covars[0]) != 4 {
+		t.Fatalf("covariates = %v, morning %v, ok %v; want 48 mm in the last day, then the season", covars, morning, ok)
+	}
+	// Without the 15-minute readings it falls back to the daily totals, which run out.
+	s.SubDaily = nil
+	if _, _, ok := s.ForecastCovariates(commit); ok {
+		t.Error("with neither source the forecast should be refused")
+	}
+	if _, morning, ok := s.ForecastCovariates(at("2025-08-20")); !ok || morning {
+		t.Errorf("within the daily totals: morning %v, ok %v; want the daily totals", morning, ok)
+	}
+}

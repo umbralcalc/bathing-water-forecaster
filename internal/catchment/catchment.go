@@ -106,6 +106,38 @@ func RainfallBetween(readings []hydro.Reading, sampleTime time.Time, startDaysBa
 	return total, covered
 }
 
+// RollingTotals returns the rain over the last 24, 48, ... hours up to `days` days
+// before end, a true instant, summed from sub-daily readings. A reading counts if its
+// whole interval lies in the window: Date is when the interval starts, and every
+// interval is `step` long. ok is false unless every interval in the longest window has
+// a usable reading.
+func RollingTotals(readings []hydro.Reading, end time.Time, days int, step time.Duration) (totals []float64, ok bool) {
+	if days < 1 || step <= 0 {
+		return nil, false
+	}
+	byStart := make(map[int64]float64, len(readings))
+	for _, r := range readings {
+		if r.Usable() {
+			byStart[r.Date.Unix()] = r.Value
+		}
+	}
+	perDay := int(24 * time.Hour / step)
+	last := end.Truncate(step).Add(-step) // the latest interval complete by end
+	totals = make([]float64, days)
+	var sum float64
+	for i := 0; i < days*perDay; i++ {
+		v, present := byStart[last.Add(-time.Duration(i)*step).Unix()]
+		if !present {
+			return nil, false
+		}
+		sum += v
+		if (i+1)%perDay == 0 {
+			totals[(i+1)/perDay-1] = sum
+		}
+	}
+	return totals, true
+}
+
 // HaversineKm returns the great-circle distance in kilometres between two
 // WGS84 points.
 func HaversineKm(lat1, long1, lat2, long2 float64) float64 {

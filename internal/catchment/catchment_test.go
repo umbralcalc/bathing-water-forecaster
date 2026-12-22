@@ -139,3 +139,38 @@ func TestAntecedentTotals(t *testing.T) {
 		t.Error("a window with a missing day must not be ok")
 	}
 }
+
+// quarterHours returns 15-minute readings from start, one per value.
+func quarterHours(start time.Time, values ...float64) []hydro.Reading {
+	out := make([]hydro.Reading, len(values))
+	for i, v := range values {
+		out[i] = hydro.Reading{Date: start.Add(time.Duration(i) * 15 * time.Minute), Value: v, Valid: true}
+	}
+	return out
+}
+
+func TestRollingTotals(t *testing.T) {
+	start := day("2025-07-01")
+	values := make([]float64, 3*96)
+	for i := range values {
+		values[i] = 0.1
+	}
+	values[len(values)-1] = 5 // 23:45 on 3 July, the last interval before midnight
+	readings := quarterHours(start, values...)
+	step := 15 * time.Minute
+
+	totals, ok := RollingTotals(readings, day("2025-07-04"), 2, step)
+	if !ok || math.Abs(totals[0]-(95*0.1+5)) > 1e-9 || math.Abs(totals[1]-(191*0.1+5)) > 1e-9 {
+		t.Fatalf("totals = %v, %v; want 14.5 and 24.1", totals, ok)
+	}
+	// Ten minutes earlier, the 23:45 interval is not over and a day further back is in.
+	totals, ok = RollingTotals(readings, day("2025-07-04").Add(-10*time.Minute), 2, step)
+	if !ok || math.Abs(totals[0]-9.6) > 1e-9 {
+		t.Fatalf("totals before the last interval ends = %v, %v; want 9.6 first", totals, ok)
+	}
+	// A gap anywhere in the longest window refuses it.
+	readings[10].Valid = false
+	if _, ok := RollingTotals(readings, day("2025-07-04"), 3, step); ok {
+		t.Error("a window with a missing reading should be refused")
+	}
+}

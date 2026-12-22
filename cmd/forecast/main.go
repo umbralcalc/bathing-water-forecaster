@@ -44,7 +44,10 @@ func main() {
 		log.Fatal("-window must be at least 1")
 	}
 
-	commitTime := time.Now().UTC()
+	// Sample times are UK clock times labelled UTC, and the covariates read times that
+	// way, so the commit time is too.
+	now := time.Now().In(london)
+	commitTime := time.Date(now.Year(), now.Month(), now.Day(), now.Hour(), now.Minute(), now.Second(), 0, time.UTC)
 	if *asOf != "" {
 		t, err := time.Parse("2006-01-02", *asOf)
 		if err != nil {
@@ -74,10 +77,18 @@ func main() {
 		}
 		point := tgt.Notation
 
-		covars, ok := site.CovariatesAhead(commitTime)
+		// The rain up to the commit time, where the gauge's 15-minute readings have it;
+		// otherwise the rain days complete by then.
+		if site.SubDaily, err = siteload.SubDailyLive(ctx, hy, site, []time.Time{commitTime}, *dist); err != nil {
+			log.Printf("%s (%s): no 15-minute rain (%v)", point, site.Name, err)
+		}
+		covars, morning, ok := site.ForecastCovariates(commitTime)
 		if !ok {
 			log.Printf("skip %s (%s): no rainfall coverage for the commit window", point, site.Name)
 			continue
+		}
+		if !morning {
+			log.Printf("%s (%s): 15-minute rain incomplete; using complete rain days", point, site.Name)
 		}
 		rain := covars[0][:*window]
 		var tidalRange *float64
@@ -101,6 +112,7 @@ func main() {
 			PExceed:          p,
 			WindowDays:       *window,
 			AntecedentRainMM: rain,
+			MorningRain:      morning,
 			TidalRange:       tidalRange,
 			TideLevels:       forecast.TideLevels(point, commitTime),
 			Gauge:            site.Gauge,
@@ -132,6 +144,14 @@ func main() {
 // fitComponents fits and forecasts each determinand from samples and covariates
 // strictly before the commit time, so there is no leakage. fewest is the smallest
 // training set; below two samples nothing is fitted.
+var london = func() *time.Location {
+	l, err := time.LoadLocation("Europe/London")
+	if err != nil {
+		log.Fatal(err)
+	}
+	return l
+}()
+
 func fitComponents(site forecast.Site, commitTime time.Time, covars [][]float64, cuts []forecast.Cut) (out []forecast.Component, fewest int) {
 	for i, cut := range cuts {
 		train := site.TrainingSet(commitTime, cut)

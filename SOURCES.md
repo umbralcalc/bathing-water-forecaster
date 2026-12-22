@@ -205,6 +205,23 @@ so the total dated with the sample's own day is mostly rain that fell *after* it
 sample time: for a midday sample on day D, the 2-day window is D−2 and D−1. The
 forecast averages the 1, 2 and 3-day windows, so it needs usable readings for D−3 to D−1.
 
+**15-minute rainfall — used for the rain before a forecast (verified, December 2026).**
+Every gauge linked to a site has a `…-rainfall-t-900-mm-qualified` measure. Readings are
+stamped in GMT with the start of their interval, and over 09:00–09:00 they add up to the
+daily total (checked at Berwick on three wet days in July 2025, to 0.01 mm). Each reading
+also carries its day in `date`, which `hydro.Client.Readings` uses for daily totals; for
+these readings that would date every one at midnight, so `hydro.Client.SubDailyReadings`
+uses `dateTime`. Missing intervals come with no value. The series runs to within an hour of
+now, while the daily totals take two or three days to appear (on 22 December 2026 the
+newest were for 19 and 20 December, the latter marked `Incomplete`). So `forecast` takes
+its rain from the 15-minute readings and uses daily totals only where those are missing
+(`forecast.Site.ForecastCovariates`), and `siteload.Load` fetches daily totals up to now
+rather than to the latest sample. A gauge that stops reporting leaves its sites without a
+forecast: Silsden Reservoir, for the Wharfe at Ilkley, had sent nothing since 18 December. `siteload.SubDailyCached` keeps only the days
+around the samples, in `data/raw/subdaily/` (about 120 MB for the 2021–2026 samples); a
+first fetch takes about 15 minutes. Once, the API stopped answering a run for about 20
+minutes; requests from curl in the same period were fine, and a restart went through.
+
 **Impossible totals are served as valid (verified).** Ten cached daily totals exceed
 the UK 24-hour record of 341.4 mm
 ([Met Office](https://www.metoffice.gov.uk/research/climate/maps-and-data/uk-climate-extremes)),
@@ -219,7 +236,8 @@ alone, never forecast scores) showed two sustained ones, listed in
 sites, and Ferry in September 2015 (1051 mm against 66 mm). Isolated spikes at about a
 dozen other gauges are not excluded.
 
-**Flood-Monitoring API — live, ~28-day window** ⏳ (not yet wired; no data from it is used)
+**Flood-Monitoring API — live, ~28-day window** ⏳ (not yet wired; no data from it is used.
+The Hydrology API's 15-minute series turned out to be current enough.)
 `https://environment.data.gov.uk/flood-monitoring`. Same spatial form
 (`/id/stations?parameter=rainfall&lat=&long=&dist=`), 15-min readings, but only a
 rolling recent window — right for in-season live forecasting, wrong for history.

@@ -79,3 +79,13 @@ func TestMeasurePath(t *testing.T) {
 		t.Errorf("measurePath(bare) = %q, want %q", got, want)
 	}
 }
+
+func TestSubDailyReadingsUseTheInstant(t *testing.T) {
+	raw := rawReading{Date: "2025-07-01", DateTime: "2025-07-01T09:15:00"}
+	if got := raw.toReading().Date; got.Hour() != 0 {
+		t.Errorf("a daily reading is dated %v, want its day", got)
+	}
+	if got := raw.toInstantReading().Date; got.Hour() != 9 || got.Minute() != 15 {
+		t.Errorf("a sub-daily reading is dated %v, want 09:15", got)
+	}
+}

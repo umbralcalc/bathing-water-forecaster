@@ -48,6 +48,7 @@ type Prediction struct {
 	PExceed          float64     `json:"pExceed"` // P(any component exceeds); see EitherProb
 	WindowDays       int         `json:"windowDays"`
 	AntecedentRainMM []float64   `json:"antecedentRainMM"`             // totals over 1..WindowDays days
+	MorningRain      bool        `json:"morningRain,omitempty"`        // the totals run up to CommitTime (Site.RainAt), not to the last complete rain day
 	TidalRange       *float64    `json:"relativeTidalRange,omitempty"` // at CommitTime; see tide.RelativeRange. Absent inland
 	TideLevels       []float64   `json:"tideLevels,omitempty"`         // at SamplingHours that day; the forecast is the mean over them
 	Gauge            string      `json:"gauge"`
@@ -85,6 +86,9 @@ type Site struct {
 	Samples    []bwq.Sample    // any order
 	Rain       []hydro.Reading // daily rainfall from the linked gauge
 	WindowDays int             // longest antecedent-rain window
+	// SubDaily holds 15-minute rainfall readings from the same gauge, where they are
+	// needed: around the times RainAt is asked about. It is not part of the site cache.
+	SubDaily []hydro.Reading `json:"subDaily,omitempty"`
 }
 
 // Cuts returns the cuts the prediction was made against, one per component.

@@ -79,6 +79,11 @@ func (s Station) DailyRainfall() (Measure, bool) {
 	return s.measure("rainfall", 86400)
 }
 
+// SubDailyRainfall returns the station's 15-minute (900s) rainfall measure, if any.
+func (s Station) SubDailyRainfall() (Measure, bool) {
+	return s.measure("rainfall", 900)
+}
+
 func (s Station) measure(parameter string, periodSec int) (Measure, bool) {
 	for _, m := range s.Measures {
 		if m.Parameter == parameter && m.PeriodSec == periodSec {
@@ -115,8 +120,19 @@ func (c *Client) NearbyStations(ctx context.Context, observedProperty string, la
 }
 
 // Readings returns the readings of a single measure between start and end
-// (inclusive), oldest first.
+// (inclusive), oldest first, each dated by its day: right for daily totals.
 func (c *Client) Readings(ctx context.Context, measureID string, start, end time.Time) ([]Reading, error) {
+	return c.readings(ctx, measureID, start, end, rawReading.toReading)
+}
+
+// SubDailyReadings is Readings for a sub-daily measure: each reading is dated by the
+// instant its interval starts. The API gives sub-daily readings their day as well,
+// which Readings would use.
+func (c *Client) SubDailyReadings(ctx context.Context, measureID string, start, end time.Time) ([]Reading, error) {
+	return c.readings(ctx, measureID, start, end, rawReading.toInstantReading)
+}
+
+func (c *Client) readings(ctx context.Context, measureID string, start, end time.Time, decode func(rawReading) Reading) ([]Reading, error) {
 	q := url.Values{}
 	q.Set("mineq-date", start.Format("2006-01-02"))
 	q.Set("max-date", end.Format("2006-01-02"))
@@ -135,7 +151,7 @@ func (c *Client) Readings(ctx context.Context, measureID string, start, end time
 	}
 	out := make([]Reading, 0, len(resp.Items))
 	for _, r := range resp.Items {
-		out = append(out, r.toReading())
+		out = append(out, decode(r))
 	}
 	return out, nil
 }

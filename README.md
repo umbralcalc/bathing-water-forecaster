@@ -66,6 +66,14 @@ forecasts), choosing a window per site made log-loss **2.6% worse** than a fixed
 better**, in all 11 seasons. The averaging was found during that test, so later
 seasons are its real confirmation.
 
+A forecast made before the sample also uses the rain that has fallen since the last
+complete rain day (`forecast.Site.RainAt`). Rain days end at 09:00 GMT, so a forecast
+made at 07:30 would otherwise miss nearly a day of rain. It sums the gauge's 15-minute
+readings over the last 24, 48 and 72 hours. The fits are unchanged: they are trained on
+the rain days complete when each sample was taken, which end a few hours before it, as
+the 15-minute windows do for a forecast that morning. `forecast` and `ea-verification`
+use it; where the 15-minute readings have a gap, they fall back to complete rain days.
+
 In the forecast, rain's effect levels off: `f(r) = 20·log(1 + r/20)` for a total of
 `r` mm (`exceedance.RainEffect`), close to `r` for light rain. Pollution stops rising
 after very heavy rain, so with a straight line the forecast after 40 mm or more in a
@@ -163,27 +171,52 @@ comparison at four sites, which was too small and made this model look better th
 | exceedances the EA warned of | **32.1%** | **22.1%** |
 | EA warnings followed by an exceedance | 34.4% | 63.1% |
 | this model, given as many warnings | 29.8% (−2.2 points, −5.2 to +0.8) | 22.4% (+0.3, −0.9 to +1.5) |
-| the same, with only the rain known at 07:30 | 25.1% (−7.0, −10.7 to −3.7) | 20.6% (−1.5, −2.8 to −0.1) |
+| the same at 07:30, with the rain up to then | **27.8%** (−4.2, −7.1 to −1.0) | **21.9%** (−0.2, −1.5 to +1.0) |
+| the same at 07:30, with only complete rain days | 25.1% (−7.0, −10.7 to −3.7) | 20.6% (−1.5, −2.8 to −0.1) |
 
 Brackets are the difference from the EA, with 95% intervals over whole weeks. The EA issues at
-about 08:40, so the last row is the fairer test: **as a warning, this model is worse than
-the EA's.** It sees one rain gauge, the season and the tide; the EA's also uses wind,
-sunlight and the time of day.
+about 08:40, so the rows at 07:30 are the fairer test. With the rain up to 07:30, which
+the gauges' 15-minute readings gave for 99% of samples, **this model warns as well as the
+EA's at the EA's own cut, but catches fewer exceedances at the cuts used here.** Rain days
+alone, which end at 09:00 GMT the day before, left a gap nearly twice as wide. The model sees
+one rain gauge, the season and the tide; the EA's also uses wind, sunlight, the time of day
+and rainfall radar.
 
 What it does offer:
 
 - **It adds to the EA's forecast.** Combined with the warning and each site's past rate, it
-  improves log-loss on 2024–2026 by 9.0%, or 4.0% with only the rain known at 07:30 (2.3%
-  to 5.6%). Since May 2024 the EA has also published the count it predicts, which ranks
-  samples as well as this model does (AUC 0.807 and 0.812; 0.747 at 07:30). Combined with
-  that count, the gain is 4.2%, or 1.9% at 07:30 (0.8% to 2.9%).
+  improves log-loss on 2024–2026 by 7.2% at 07:30 (4.4% to 9.9%), against 4.0% with
+  complete rain days only. Since May 2024 the EA has also published the count it predicts,
+  which ranks samples about as well as this model does at 07:30 (AUC 0.807 and 0.799; 0.747
+  with complete rain days only). Combined with that count, the gain at 07:30 is 3.2% (1.6%
+  to 5.0%).
 - **It covers the sites the EA does not forecast.** At 270 such sites in 2024–2026, a cutoff
   set on 2021–2023 warned on 8.4% of samples, caught 52% of the 490 exceedances and was right 28%
-  of the time. Much of that is knowing which sites are often bad: the past rate alone
+  of the time; at 07:30, 8.5%, 52% and 27%. Much of that is knowing which sites are often bad: the past rate alone
   caught 51% by warning on 11.2%. Where the past rate is under 10%, the model caught
   25% and was right 17% of the time.
 
 All of this is judged only on days when a sample was taken.
+
+**What each change to the model did.** Rerunning the comparison with the changes added in
+the order they were made, each forecast made at 07:30 with the rain up to then:
+
+| model | either bacterium | enterococci > 63 | AUC (EA count 0.807) |
+|---|---|---|---|
+| 2-day rain, straight line, *E. coli* only | 21.4% (−10.6) | 16.5% (−5.6) | 0.725 |
+| + average of 1, 2 and 3-day rain | 22.4% (−9.7) | 17.7% (−4.3) | 0.728 |
+| + rain's effect levels off | 21.7% (−10.4) | 17.6% (−4.5) | 0.727 |
+| + enterococci | 22.9% (−9.1) | 17.6% (−4.5) | 0.750 |
+| + tidal range | 24.2% (−7.9) | 18.6% (−3.5) | 0.764 |
+| + time of year | 26.7% (−5.4) | 21.3% (−0.8) | 0.785 |
+| + tide level | 27.8% (−4.2) | 21.9% (−0.2) | 0.799 |
+
+The first two columns are the exceedances caught with as many warnings as the EA, with the
+difference from the EA in points. Each step's interval is about ±3 points, so single steps
+are uncertain; the whole climb is not. Rain levelling off was meant to stop over-forecasting
+after heavy rain, which this does not measure. Until the time of year was added, the
+forecast added nothing to the EA's predicted count; now it improves its log-loss by 3.2%.
+The switches for this were made in a scratch copy and are not in the repository.
 
 Earlier versions of these results used the rainfall total dated with the sample's own
 day, most of which falls after the sample, and included readings from a faulty gauge.
@@ -298,8 +331,8 @@ SOURCES.md  README.md
 ## Limitations
 
 Skill is limited by weekly, censored, rare-event observation, and by inputs that leave out
-wind, sunlight, river flow and storm overflows. As a warning it is worse than the EA's where
-the EA forecasts. The model also over-predicts in its rare high-probability forecasts. The usable
+wind, sunlight, river flow and storm overflows. Where the EA forecasts, its warnings catch more
+exceedances than this model's at the cuts used here, and as many at its own. The model also over-predicts in its rare high-probability forecasts. The usable
 record starts in 2012: earlier samples have no *E. coli* count. The cuts (*E. coli* > 500, enterococci > 200) are
 working single-sample cut-offs, not statutory limits, since the legal standards are
 percentiles over many samples and differ for inland waters (see

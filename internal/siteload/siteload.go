@@ -8,6 +8,7 @@ package siteload
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/umbralcalc/bathing-water-forecaster/internal/bwq"
 	"github.com/umbralcalc/bathing-water-forecaster/internal/catchment"
@@ -49,8 +50,11 @@ func Load(ctx context.Context, bw *bwq.Client, hy *hydro.Client, point string, l
 	}
 	g := gauges[0]
 
+	// Up to now, not to the latest sample: a forecast between samples needs the rain
+	// since. The newest daily totals take two or three days to appear, and the latest may
+	// be published incomplete; forecasts use the 15-minute readings first.
 	oldest := samples[len(samples)-1].Time.AddDate(0, 0, -window)
-	readings, err := hy.Readings(ctx, g.DailyMeasureID, oldest, samples[0].Time)
+	readings, err := hy.Readings(ctx, g.DailyMeasureID, oldest, time.Now().UTC())
 	if err != nil {
 		return forecast.Site{}, err
 	}
